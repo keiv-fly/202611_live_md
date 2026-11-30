@@ -1,3 +1,4 @@
+mod admin;
 mod auth;
 mod branches;
 mod git;
@@ -54,6 +55,7 @@ type Api = Result<Json<Value>>;
 type App = Arc<Service>;
 
 struct Service {
+    admin: Arc<admin::Admin>,
     identity_db: Arc<Mutex<Connection>>,
     default_branch: String,
     branches: Mutex<HashMap<String, App>>,
@@ -166,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
     let default_branch = String::from_utf8(branch.stdout)?.trim().to_owned();
     workspace::init(&db, &repo).map_err(|e| anyhow::anyhow!(e.1))?;
     let app = Arc::new(Service {
+        admin: Arc::new(admin::Admin::new(owner)),
         identity_db: Arc::new(Mutex::new(identity_db)),
         default_branch,
         branches: Mutex::new(HashMap::new()),
@@ -180,7 +183,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/branches", get(branches::list))
         .route("/me", get(auth::me))
         .route("/logout", post(auth::logout))
-        .route("/invite", post(auth::invite))
+        .route("/invite", post(admin::invite))
+        .route("/admin/users", get(admin::users))
+        .route("/admin/members/remove", post(admin::remove_member))
+        .route("/admin/invitations/revoke", post(admin::revoke))
         .route("/files", get(workspace::files).post(workspace::create))
         .route("/file", get(workspace::read).put(workspace::update))
         .route("/rename", post(workspace::rename))

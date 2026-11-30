@@ -13,7 +13,9 @@ cargo install wasm-bindgen-cli --version 0.2.129 --locked
 LIVE_MD_OWNER=owner@example.com LIVE_MD_DEV_MAIL=1 cargo run -p live-md-server
 ```
 
-Open http://127.0.0.1:3000 and enter the owner's email. In loopback development mode the sign-in code appears in the server terminal. Invite a second email and use a separate browser profile to try live editing.
+Open http://127.0.0.1:3000 and enter the owner's email. In loopback development mode the sign-in code appears in the server terminal. Open **Admin** as the workspace owner to invite a collaborator by email. The panel also lists members and outstanding invitations, can resend or revoke invitations, and can remove a member and end their sessions. Open the invitation in a separate browser profile to try live editing.
+
+Use the theme selector on the sign-in screen or workspace toolbar to choose System, Light, or Dark. The browser remembers your choice.
 
 ## Production deployment on olsi.cc
 

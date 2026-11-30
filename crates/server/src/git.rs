@@ -13,12 +13,20 @@ pub struct GitRequest {
     pub staged: Option<bool>,
     pub message: Option<String>,
     pub revision: Option<String>,
+    pub remote: Option<String>,
 }
 
 struct Git<'a> {
     repo: &'a Path,
     index: PathBuf,
     email: &'a str,
+}
+struct RemoteTarget {
+    remotes: Vec<String>,
+    remote: String,
+    branch: String,
+    source: String,
+    tracking: String,
 }
 impl Git<'_> {
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -40,6 +48,47 @@ impl Git<'_> {
             .output()
             .map_err(|e| e.to_string())?;
         checked(out)
+    }
+    fn remote_target(&self, requested: Option<&str>, status: bool) -> Result<RemoteTarget, String> {
+        let remotes: Vec<String> = self.run(&["remote"])?.lines().map(str::to_owned).collect();
+        let branch = self.run(&["branch", "--show-current"])?.trim().to_owned();
+        let local_ref = format!("refs/heads/{branch}");
+        let info = self.run(&[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+            &local_ref,
+        ])?;
+        let mut fields = info.trim_end().split('\0');
+        let upstream_remote = fields.next().unwrap_or("");
+        let upstream_source = fields.next().unwrap_or("");
+        let upstream_ref = fields.next().unwrap_or("");
+        let configured = |name: &str| remotes.iter().any(|r| r == name);
+        if !status && requested.is_some_and(|name| !configured(name)) {
+            return Err("Unknown Git remote".into());
+        }
+        let remote = requested
+            .filter(|name| configured(name))
+            .or_else(|| configured(upstream_remote).then_some(upstream_remote))
+            .or_else(|| configured("origin").then_some("origin"))
+            .or_else(|| remotes.first().map(String::as_str))
+            .unwrap_or("")
+            .to_owned();
+        if !status && remote.is_empty() {
+            return Err("No Git remote configured".into());
+        }
+        let (source, tracking) = if remote == upstream_remote && !upstream_source.is_empty() {
+            (upstream_source.to_owned(), upstream_ref.to_owned())
+        } else {
+            (local_ref, format!("refs/remotes/{remote}/{branch}"))
+        };
+        Ok(RemoteTarget {
+            remotes,
+            remote,
+            branch,
+            source,
+            tracking,
+        })
     }
     fn files(&self, args: &[&str]) -> Result<Vec<String>, String> {
         Ok(self
@@ -133,14 +182,20 @@ pub fn execute(
                         .is_some_and(|stem| repo.join(format!("{stem}.comments.json")).is_file())
                 })
                 .collect();
+            let target = git.remote_target(req.remote.as_deref(), true)?;
             let counts = git
-                .run(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])
+                .run(&[
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    &format!("HEAD...{}", target.tracking),
+                ])
                 .unwrap_or_default();
             let mut nums = counts
                 .split_whitespace()
                 .filter_map(|s| s.parse::<u64>().ok());
             return Ok(
-                json!({"branch":git.run(&["branch","--show-current"])?.trim(),"staged":git.files(&["diff","--cached","--name-only","--no-renames","-z",&base])?,"changes":changes,"paired":paired,"conflicts":git.files(&["diff","--name-only","--diff-filter=U","-z"])?,"ahead":nums.next().unwrap_or(0),"behind":nums.next().unwrap_or(0),"stale":base!=head}),
+                json!({"branch":target.branch,"remotes":target.remotes,"remote":target.remote,"staged":git.files(&["diff","--cached","--name-only","--no-renames","-z",&base])?,"changes":changes,"paired":paired,"conflicts":git.files(&["diff","--name-only","--diff-filter=U","-z"])?,"ahead":nums.next(),"behind":nums.next(),"stale":base!=head}),
             );
         }
         "stage" | "stage_pair" if !path.is_empty() => {
@@ -244,7 +299,16 @@ pub fn execute(
             oid
         }
         "history" => git.run(&["log", "-100", "--format=%H %as %an %s", "--name-only"])?,
-        "push" => git.run(&["push", "--set-upstream", "origin", "HEAD"])?,
+        "push" => {
+            let target = git.remote_target(req.remote.as_deref(), false)?;
+            git.run(&[
+                "push",
+                "--set-upstream",
+                "--",
+                &target.remote,
+                &format!("HEAD:{}", target.source),
+            ])?
+        }
         "pull" => {
             if merging {
                 return Err("Resolve the current merge first".into());
@@ -252,7 +316,8 @@ pub fn execute(
             if base != head || git.run(&["diff", "--cached", "--quiet", &base]).is_err() {
                 return Err("Commit or unstage your snapshot before pulling".into());
             }
-            git.run(&["fetch", "origin"])?;
+            let target = git.remote_target(req.remote.as_deref(), false)?;
+            git.run(&["fetch", "--", &target.remote, &target.source])?;
             write(&owner_file, user_email)?;
             let name = format!("user.name={user_email}");
             let email = format!("user.email={user_email}");
@@ -265,7 +330,7 @@ pub fn execute(
                 "merge.conflictStyle=diff3",
                 "merge",
                 "--no-edit",
-                "@{upstream}",
+                "FETCH_HEAD",
             ]);
             if merged.is_err() && git.run(&["rev-parse", "--verify", "MERGE_HEAD"]).is_ok() {
                 merge_independent_threads(&git)?;
@@ -400,7 +465,10 @@ mod tests {
         run(&repo, &["add", "."]);
         run(&repo, &["commit", "-m", "Start"]);
         run(&repo, &["push", "-u", "origin", "main"]);
-        run(&tmp, &["clone", "origin", "external"]);
+        let origin_tip = run(&repo, &["rev-parse", "origin/main"]);
+        run(&tmp, &["clone", "--bare", "origin", "review"]);
+        run(&repo, &["remote", "add", "review", "../review"]);
+        run(&tmp, &["clone", "review", "external"]);
         let other = tmp.join("external");
         let app = |action: &str, path: Option<&str>| {
             execute(
@@ -413,6 +481,7 @@ mod tests {
                     message: Some("Review".into()),
                     staged: None,
                     revision: None,
+                    remote: Some("review".into()),
                 },
             )
             .unwrap()
@@ -423,6 +492,14 @@ mod tests {
         fs::write(other.join("policy.md"), "external version").unwrap();
         run(&other, &["commit", "-am", "External edit"]);
         run(&other, &["push"]);
+        run(&repo, &["fetch", "review"]);
+        let status = app("status", None);
+        assert_eq!(status["remotes"], json!(["origin", "review"]));
+        assert_eq!(status["remote"], "review");
+        assert_eq!(
+            (status["ahead"].as_u64(), status["behind"].as_u64()),
+            (Some(1), Some(1))
+        );
         app("pull", None);
         assert_eq!(app("status", None)["conflicts"], json!(["policy.md"]));
         let sides = app("conflict", Some("policy.md"));
@@ -432,6 +509,7 @@ mod tests {
         app("stage", Some("policy.md"));
         app("commit", None);
         app("push", None);
+        assert_eq!(run(&tmp.join("origin"), &["rev-parse", "main"]), origin_tip);
         run(&other, &["pull", "--ff-only"]);
         assert_eq!(
             fs::read_to_string(other.join("policy.md")).unwrap(),
@@ -481,6 +559,7 @@ mod tests {
                     staged: None,
                     message: msg.map(str::to_owned),
                     revision: None,
+                    remote: None,
                 },
             )
             .unwrap()

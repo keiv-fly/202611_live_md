@@ -1,11 +1,12 @@
 import {api, button, dialog, el, report} from './dom';
 import './git.css';
 
-type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; ahead:number; behind:number; stale:boolean};
+type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
 type Result = {text:string};
 const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
 export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void){
-  const status=await git<Status>('status');
+  const remoteKey='git-remote:'+(new URLSearchParams(location.search).get('branch') || '');
+  const status=await git<Status>('status',{remote:sessionStorage.getItem(remoteKey)});
   branch(status.branch);
   const panel=el('section','git-panel');
   container.replaceChildren(panel);
@@ -37,7 +38,24 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     }
   };
   const row=el('div','git-actions');
-  row.append(button('Pull',()=>change('pull')),button('Push',()=>change('push')),button('History',history),button('Refresh',refresh));
+  const remoteLabel=el('label','','Remote');
+  const remote=el('select');
+  for(const name of status.remotes)remote.append(new Option(name,name));
+  if(!status.remotes.length)remote.append(new Option('No remotes configured',''));
+  remote.value=status.remote;
+  remote.disabled=!status.remotes.length;
+  remoteLabel.append(remote);
+  remote.onchange=async()=>{
+    sessionStorage.setItem(remoteKey,remote.value);
+    panel.inert=true;
+    try { await refresh(); }
+    catch(error) { remote.value=status.remote; sessionStorage.setItem(remoteKey,status.remote); report(error); }
+    finally { panel.inert=false; }
+  };
+  const pull=button('Pull',()=>change('pull',{remote:status.remote}));
+  const push=button('Push',()=>change('push',{remote:status.remote}));
+  pull.disabled=push.disabled=!status.remote;
+  row.append(pull,push,button('History',history),button('Refresh',refresh));
   const switcher=button('Switch branch',async()=>{
     const options=await api<{branches:string[]}>('branches');
     const d=dialog('Switch branch');
@@ -53,7 +71,9 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     await git<Result>('commit',{message:message.value});
     sessionStorage.removeItem('git-message:'+status.branch);await refresh();
   },'primary');
-  panel.append(el('h3','',status.branch),switcher,el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'),row,message,submit);
+  panel.append(el('h3','',status.branch),switcher,remoteLabel);
+  if(status.ahead!==null)panel.append(el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'));
+  panel.append(row,message,submit);
   if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));
   const conflict=async(path:string)=>{
     const versions=await git<Record<string,string|null>>('conflict',{path});

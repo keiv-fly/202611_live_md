@@ -88,14 +88,37 @@ async function connect(cookie, email, branch = '') {
 try {
   await start();
   const aCookie = await login(owner);
+  const directory = async () => (await request('admin/users', aCookie)).json();
+  assert.equal((await (await request('me', aCookie)).json()).isAdmin, true);
+  assert.equal((await request('admin/users', '')).status, 401);
+  assert.equal((await request('admin/members/remove', aCookie, {email:owner})).status, 409);
+  assert.equal((await request('invite', aCookie, {email:owner})).status, 409);
+  assert.deepEqual(await directory(), { members:[owner], invitations:[] });
   assert.equal((await request('invite', aCookie, {email:guest})).status, 200);
   const token = /#invite=([a-f0-9]{32})/.exec(log)?.[1];
   assert.ok(token, 'invitation contains a one-time token');
-  const accepted = await request('redeem', '', {token});
+  assert.equal((await directory()).invitations[0].email, guest);
+  async function reinvite() {
+    const offset = log.length;
+    assert.equal((await request('invite', aCookie, {email:guest})).status, 200);
+    const next = /#invite=([a-f0-9]{32})/.exec(log.slice(offset))?.[1];
+    assert.ok(next);
+    return next;
+  }
+  const replacement = await reinvite();
+  assert.equal((await request('redeem', '', {token})).status, 401);
+  assert.equal((await request('admin/invitations/revoke', aCookie, {email:guest})).status, 200);
+  assert.equal((await request('redeem', '', {token:replacement})).status, 401);
+  const accepted = await request('redeem', '', {token:await reinvite()});
   assert.equal(accepted.status, 200);
   const bCookie = accepted.headers.get('set-cookie').split(';')[0];
   assert.equal((await request('redeem', '', {token})).status, 401);
-  assert.equal((await (await request('me', bCookie)).json()).email, guest);
+  assert.deepEqual(await (await request('me', bCookie)).json(), {email:guest, isAdmin:false});
+  assert.deepEqual(await directory(), {members:[owner, guest], invitations:[]});
+  for (const endpoint of ['admin/users', 'invite', 'admin/members/remove', 'admin/invitations/revoke']) {
+    assert.equal((await request(endpoint, bCookie, endpoint === 'admin/users' ? undefined : {email:owner})).status, 403);
+  }
+  assert.equal((await request('admin/invitations/revoke', aCookie, {email:guest})).status, 409);
   assert.equal((await request('files', aCookie, {path:'Smoke.md',text:'hello 🌱'})).status, 200);
   const a = await connect(aCookie, owner);
   const b = await connect(bCookie, guest);
@@ -117,7 +140,10 @@ try {
   await until(async () => (await (await request('search?branch=review&q=isolated',aCookie)).json()).results.length > 0, 'branch search');
   assert.deepEqual((await (await request('search?q=isolated',aCookie)).json()).results, []);
   assert.equal(a.text.toString(), expected);
-  assert.equal((await request('logout',bCookie,{})).status,200);
+  const secondSession = await login(guest);
+  assert.equal((await request('logout',secondSession,{})).status,200);
+  assert.equal((await request('admin/members/remove',aCookie,{email:guest})).status,200);
+  assert.deepEqual(await directory(), {members:[owner], invitations:[]});
   b.text.insert(0, 'revoked edit ');
   await until(() => !b.provider.synced, 'revoked websocket disconnect');
   assert.equal((await request('file?path=Smoke.md',bCookie)).status,401);

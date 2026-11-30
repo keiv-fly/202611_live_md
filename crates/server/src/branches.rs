@@ -86,6 +86,7 @@ fn select(root: &App, name: &str) -> Result<App> {
         workspace: Mutex::new(HashMap::new()),
         origin: root.origin.clone(),
         mail: root.mail.clone(),
+        admin: root.admin.clone(),
         identity_db: root.identity_db.clone(),
         default_branch: name.into(),
         branches: Mutex::new(HashMap::new()),

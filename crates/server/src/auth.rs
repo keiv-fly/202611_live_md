@@ -31,7 +31,7 @@ impl Mail {
                 .transpose()?,
         })
     }
-    fn deliver(&self, to: &str, subject: &str, body: &str) -> Result<()> {
+    pub fn deliver(&self, to: &str, subject: &str, body: &str) -> Result<()> {
         if self.local {
             eprintln!("[development mail] To: {to}\n{subject}\n{body}");
             return Ok(());
@@ -132,15 +132,15 @@ pub struct User {
 }
 #[derive(Deserialize)]
 pub struct Address {
-    email: String,
+    pub email: String,
 }
 #[derive(Deserialize)]
 pub struct Verify {
     email: String,
     code: String,
 }
-pub async fn me(Extension(user): Extension<User>) -> Json<Value> {
-    Json(json!({"email":user.email}))
+pub async fn me(State(app): State<App>, Extension(user): Extension<User>) -> Json<Value> {
+    Json(json!({"email":user.email, "isAdmin":user.email == app.admin.owner}))
 }
 
 pub fn issue_invitation(
@@ -149,6 +149,16 @@ pub fn issue_invitation(
     lifetime_seconds: i64,
 ) -> rusqlite::Result<String> {
     let token = Uuid::new_v4().simple().to_string();
+    save_invitation(db, email, &token, lifetime_seconds)?;
+    Ok(token)
+}
+
+pub fn save_invitation(
+    db: &mut Connection,
+    email: &str,
+    token: &str,
+    lifetime_seconds: i64,
+) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     tx.execute(
         "INSERT OR REPLACE INTO invites VALUES(?,?)",
@@ -156,21 +166,9 @@ pub fn issue_invitation(
     )?;
     tx.execute(
         "INSERT OR REPLACE INTO invitation_tokens VALUES(?,?)",
-        params![email, hash(&token)],
+        params![email, hash(token)],
     )?;
-    tx.commit()?;
-    Ok(token)
-}
-
-pub async fn invite(State(app): State<App>, Json(req): Json<Address>) -> Api {
-    let email = normalize(&req.email)?;
-    run(move || {
-        let token = issue_invitation(&mut app.identity_db.lock().unwrap(), &email, 7 * 86400)?;
-        app.mail.deliver(&email, "Invitation to Live Markdown",
-            &format!("Open {}/#invite={token} to join as {email}. This invitation expires in seven days.",app.origin))?;
-        Ok(Json(json!({"ok":true})))
-    })
-    .await
+    tx.commit()
 }
 pub async fn login(State(app): State<App>, Json(req): Json<Address>) -> Api {
     let email = normalize(&req.email)?;

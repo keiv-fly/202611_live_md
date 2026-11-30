@@ -1,7 +1,10 @@
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { EditorView, keymap } from '@codemirror/view';
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags } from '@lezer/highlight';
+import { isDark } from './theme';
 import { basicSetup } from 'codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
@@ -19,6 +22,18 @@ export interface Layout {
   split: boolean;
   classes: string[];
 }
+const darkEditor = [
+  EditorView.theme({}, { dark: true }),
+  syntaxHighlighting(HighlightStyle.define([
+    { tag: tags.heading, color: '#b4dfc3', fontWeight: 'bold' },
+    { tag: tags.emphasis, fontStyle: 'italic' },
+    { tag: tags.strong, fontWeight: 'bold' },
+    { tag: [tags.link, tags.url], color: '#9dc9eb', textDecoration: 'underline' },
+    { tag: [tags.monospace, tags.string], color: '#e5c18f' },
+    { tag: [tags.processingInstruction, tags.meta, tags.comment], color: '#a4b5a8' },
+    { tag: tags.keyword, color: '#d6b8ea' },
+  ])),
+];
 let diagramID = 0;
 const getScheme = () => (location.protocol === 'https:' ? 'wss:' : 'ws:');
 
@@ -35,6 +50,11 @@ export class Session {
   readonly cm: EditorView;
   selected: Range = { from: 0, to: 0 };
   layout: Layout;
+  private appearance = new Compartment();
+  private onTheme = () => {
+    this.cm.dispatch({ effects: this.appearance.reconfigure(isDark() ? darkEditor : []) });
+    this.render();
+  };
   private timer = 0;
   private stallScroll = 0;
   private richCaret: number | undefined;
@@ -90,6 +110,7 @@ export class Session {
           EditorState.lineSeparator.of('\n'),
           keymap.of(yUndoManagerKeymap),
           basicSetup,
+          this.appearance.of(isDark() ? darkEditor : []),
           markdown(),
           EditorView.lineWrapping,
           yCollab(this.text, this.provider.awareness, { undoManager: this.undo }),
@@ -138,6 +159,7 @@ export class Session {
       clearTimeout(this.timer);
       this.timer = window.setTimeout(() => this.render(), 35);
     });
+    document.addEventListener('themechange', this.onTheme);
     document.addEventListener('selectionchange', this.onMouseSelection);
     this.applyLayout();
     this.provider.connect();
@@ -298,7 +320,7 @@ export class Session {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: 'neutral',
+        theme: isDark() ? 'dark' : 'neutral',
         suppressErrorRendering: true,
       });
       const { svg } = await mermaid.render('diagram-' + ++diagramID, src);
@@ -600,6 +622,7 @@ export class Session {
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
+    document.removeEventListener('themechange', this.onTheme);
     document.removeEventListener('selectionchange', this.onMouseSelection);
     this.cm.destroy();
     this.provider.destroy();

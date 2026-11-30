@@ -38,7 +38,9 @@ export async function api<T>(url: string, body?: unknown, method = 'POST'): Prom
 }
 export function dialog(title: string) {
   const d = el('dialog'), head = el('header');
-  head.append(el('h2','',title),button('×',()=>d.close(),'close'));
+  const close = button('×',()=>d.close(),'close');
+  close.setAttribute('aria-label', 'Close');
+  head.append(el('h2','',title),close);
   d.append(head);
   d.onclose = () => d.remove();
   document.body.append(d); d.showModal();

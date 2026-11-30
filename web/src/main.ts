@@ -3,6 +3,8 @@ import { loadRust } from './model';
 import { Session, modes, type Layout, type Mode } from './editor';
 import { comments } from './comments';
 import { gitPanel } from './git';
+import { openAdmin } from './admin';
+import { themeControl } from './theme';
 import './style.css';
 
 const app = document.querySelector<HTMLElement>('#app')!;
@@ -31,7 +33,7 @@ function login() {
   const info = el('p', 'login-note', 'Use your invited workspace email.');
   form.append(title, info, label, submit);
   sheet.append(identity, form);
-  frame.append(sheet);
+  frame.append(themeControl(), sheet);
   app.replaceChildren(frame);
   let code: HTMLInputElement | undefined;
   form.onsubmit = async (e) => {
@@ -73,7 +75,7 @@ const icons: Record<Panel, string> = {
   Comments: '▢',
   'Source Control': '⑂',
 };
-function workspace(email: string) {
+function workspace(email: string, isAdmin: boolean) {
   const key =
     'folio/layout/' + email + '/' + (new URLSearchParams(location.search).get('branch') || '');
   let stored: { tabs?: Tab[]; active?: number } = {};
@@ -86,7 +88,7 @@ function workspace(email: string) {
   let active = stored.active ?? -1,
     files: string[] = [],
     session: Session | undefined,
-    panel: Panel = 'Explorer',
+    panel: Panel | null = 'Explorer',
     generation = 0;
   const frame = el('section', 'workspace'),
     top = el('header', 'topbar'),
@@ -107,7 +109,8 @@ function workspace(email: string) {
     el('span', 'workspace-label', 'Workspace'),
     grow,
     button('⌕  Commands', palette, 'command'),
-    button('Invite', invite, 'invite'),
+    themeControl(),
+    ...(isAdmin ? [button('Admin', () => openAdmin(email), 'invite')] : []),
     account,
   );
   foot.append(branch, badge, el('span', 'grow'), el('span', '', 'Markdown'));
@@ -115,10 +118,12 @@ function workspace(email: string) {
   body.append(rail, side, main);
   main.append(tabbar, view);
   app.replaceChildren(frame);
+  side.id = 'workspace-sidebar';
   for (const p of Object.keys(icons) as Panel[]) {
-    const b = button(icons[p], () => setPanel(p), 'railbutton');
+    const b = button(icons[p], () => setPanel(panel === p ? null : p), 'railbutton');
     b.title = p;
     b.setAttribute('aria-label', p);
+    b.setAttribute('aria-controls', side.id);
     b.dataset.panel = p;
     rail.append(b);
   }
@@ -139,13 +144,6 @@ function workspace(email: string) {
   const setBranch = (name: string) => {
     branch.textContent = '⑂ ' + name;
   };
-  async function invite() {
-    const addr = await ask('Invite to workspace', 'Email address');
-    if (addr) {
-      await api('invite', { email: addr });
-      report('Invitation sent to ' + addr);
-    }
-  }
   async function refreshFiles() {
     files = (await api<{ files: string[] }>('files')).files.filter((p) => /\.md$/i.test(p));
   }
@@ -238,12 +236,21 @@ function workspace(email: string) {
     }
     void setPanel(panel).catch(report);
   }
-  async function setPanel(p: Panel) {
+  async function setPanel(p: Panel | null) {
     panel = p;
     const stamp = ++generation;
     rail
       .querySelectorAll<HTMLElement>('[data-panel]')
-      .forEach((b) => b.classList.toggle('active', b.dataset.panel === p));
+      .forEach((b) => {
+        const expanded = b.dataset.panel === p;
+        b.classList.toggle('active', expanded);
+        b.setAttribute('aria-expanded', String(expanded));
+      });
+    side.hidden = p === null;
+    if (p === null) {
+      side.replaceChildren();
+      return;
+    }
     const head = el('header', 'sidehead'),
       box = el('div', 'panelbody');
     head.append(el('h2', '', p));
@@ -313,7 +320,7 @@ function workspace(email: string) {
     const items: [string, () => unknown][] = [
       ['Create Markdown file', newFile],
       ['Rename current file', renameFile],
-      ['Invite collaborator', invite],
+      ...(isAdmin ? [['Workspace admin', () => openAdmin(email)] as [string, () => unknown]] : []),
       ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
       ['Toggle split panes', () => session?.setSplit()],
       ['Copy selection as Markdown', () => session?.copy()],
@@ -384,11 +391,11 @@ async function start() {
         'primary',
       ),
     );
-    frame.append(sheet);
+    frame.append(themeControl(), sheet);
     app.replaceChildren(frame);
     return;
   }
-  let user: { email: string };
+  let user: { email: string; isAdmin: boolean };
   try {
     user = await api('me');
   } catch (e) {
@@ -399,7 +406,7 @@ async function start() {
     throw e;
   }
   await loadRust();
-  workspace(user.email);
+  workspace(user.email, user.isAdmin);
 }
 void start().catch((e) => {
   app.replaceChildren(

@@ -299,7 +299,7 @@ async fn session(
         tokio::select! {
             _=validate.tick()=>{ if auth::identity(&app,&user.token).is_err(){break} }
             msg=events.recv()=>match msg {
-                Ok(bytes) if !bytes.is_empty()=>if socket.send(Frame::Binary(bytes.into())).await.is_err(){break},
+                Ok(bytes) if !bytes.is_empty() && auth::identity(&app,&user.token).is_ok()=>if socket.send(Frame::Binary(bytes.into())).await.is_err(){break},
                 _=>break,
             },
             frame=socket.recv()=>match frame{
