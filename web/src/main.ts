@@ -137,7 +137,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
     foot = el('footer', 'status');
   const tabbar = el('nav', 'tabbar'),
     view = el('div', 'view'),
-    badge = el('span', 'connection', 'Workspace'),
+    badge = el('span', 'connection', current.name),
     branch = el('span', 'branch', '⑂ Git'),
     account = button(email, changePassword, 'account');
   account.title = 'Change password';
@@ -270,7 +270,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
     save();
     drawTabs();
     view.replaceChildren();
-    badge.textContent = 'Workspace';
+    badge.textContent = current.name;
     const tab = tabs[i];
     if (tab) {
       badge.textContent = 'Connecting…';

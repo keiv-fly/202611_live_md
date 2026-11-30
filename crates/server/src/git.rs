@@ -104,7 +104,16 @@ fn checked(out: Output) -> Result<String, String> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(format!("Git operation failed ({})", out.status))
+        let mut log = format!("Git operation failed ({})", out.status);
+        for (label, output) in [("stderr", out.stderr), ("stdout", out.stdout)] {
+            if !output.is_empty() {
+                log.push_str(&format!(
+                    "\n\n{label}:\n{}",
+                    String::from_utf8_lossy(&output)
+                ));
+            }
+        }
+        Err(log)
     }
 }
 fn supported(s: &str) -> bool {
@@ -346,15 +355,15 @@ pub fn execute(
                 "--no-edit",
                 "FETCH_HEAD",
             ]);
-            if merged.is_err() && git.run(&["rev-parse", "--verify", "MERGE_HEAD"]).is_ok() {
-                merge_independent_threads(&git)?;
-                return Ok(
-                    json!({"text":"Review the merge, resolve conflicting passages, stage the result, and commit.","conflicts":git.files(&["diff","--name-only","--diff-filter=U","-z"])?}),
-                );
-            }
-            let out = merged.map_err(|_| {
-                "Pull would overwrite local changes or the upstream is unavailable".to_string()
-            })?;
+            let out = match merged {
+                Err(log) if git.run(&["rev-parse", "--verify", "MERGE_HEAD"]).is_ok() => {
+                    merge_independent_threads(&git)?;
+                    return Ok(
+                        json!({"text":"Review the merge, resolve conflicting passages, stage the result, and commit.","log":log,"conflicts":git.files(&["diff","--name-only","--diff-filter=U","-z"])?}),
+                    );
+                }
+                result => result?,
+            };
             checked(
                 Command::new("git")
                     .current_dir(repo)
@@ -514,7 +523,8 @@ mod tests {
             (status["ahead"].as_u64(), status["behind"].as_u64()),
             (Some(1), Some(1))
         );
-        app("pull", None);
+        let pull = app("pull", None);
+        assert!(pull["log"].as_str().unwrap().contains("policy.md"));
         assert_eq!(app("status", None)["conflicts"], json!(["policy.md"]));
         let sides = app("conflict", Some("policy.md"));
         assert_eq!(sides["base"], "original");
@@ -535,6 +545,17 @@ mod tests {
                 .count(),
             3
         );
+        run(&repo, &["remote", "set-url", "review", "../missing-remote"]);
+        for action in ["pull", "push"] {
+            let request =
+                serde_json::from_value(json!({"action":action,"remote":"review"})).unwrap();
+            let log =
+                execute(&repo, &tmp.join("indexes"), "editor@example.test", request).unwrap_err();
+            assert!(
+                log.contains("128") && log.contains("stderr:\n") && log.contains("missing-remote"),
+                "{log}"
+            );
+        }
         fs::remove_dir_all(tmp).unwrap();
     }
     #[test]

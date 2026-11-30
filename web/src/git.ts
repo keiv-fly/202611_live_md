@@ -2,7 +2,7 @@ import {api, button, dialog, el, report} from './dom';
 import './git.css';
 
 type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
-type Result = {text:string};
+type Result = {text:string; log?:string};
 const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
 export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void,isAdmin:boolean){
   const scope=new URLSearchParams(location.search).get('workspace') || 'default';
@@ -13,9 +13,17 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   container.replaceChildren(panel);
   const refresh=()=>gitPanel(container,branch,openFile,isAdmin);
   const change=async(action:string,options:Record<string,unknown>={})=>{
-    const result=await git<Result>(action,options);
+    const showLog=(text:string)=>{
+      const d=dialog('Git '+action+' error log');
+      d.classList.add('git-dialog');
+      d.append(el('pre','diff',text));
+    };
+    let result:Result;
+    try { result=await git<Result>(action,options); }
+    catch(error) { showLog(error instanceof Error ? error.message : String(error)); return; }
+    if(result.log)showLog(result.text+'\n\n'+result.log);
     await refresh();
-    if(result.text)report(result.text);
+    if(result.text&&!result.log)report(result.text);
   };
   const showDiff=async(path:string,staged:boolean,revision?:string)=>{
     const {text}=await git<Result>('diff',{path,staged,revision});

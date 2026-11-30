@@ -11,7 +11,7 @@ pub fn init(db: &Connection, owner: &str) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS space_invites(space TEXT NOT NULL,email TEXT NOT NULL,role TEXT NOT NULL,expires INTEGER NOT NULL,digest TEXT UNIQUE NOT NULL,PRIMARY KEY(space,email));
         CREATE TABLE IF NOT EXISTS roles(space TEXT NOT NULL,email TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('Admin','Contributor')),PRIMARY KEY(space,email));")?;
     if tx.execute(
-        "INSERT OR IGNORE INTO spaces VALUES('default','Workspace')",
+        "INSERT OR IGNORE INTO spaces VALUES('default','Приказчик')",
         [],
     )? == 1
     {
@@ -21,6 +21,11 @@ pub fn init(db: &Connection, owner: &str) -> rusqlite::Result<()> {
             [owner],
         )?;
         tx.execute_batch("DELETE FROM invitation_tokens; DELETE FROM invites;")?;
+    } else {
+        tx.execute(
+            "UPDATE spaces SET name='Приказчик' WHERE id='default' AND name='Workspace'",
+            [],
+        )?;
     }
     tx.commit()
 }
