@@ -200,7 +200,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/invitations/revoke", post(admin::revoke))
         .route("/folders", post(workspace::folder))
         .route("/files", get(workspace::files).post(workspace::create))
-        .route("/file", get(workspace::read).put(workspace::update))
+        .route(
+            "/file",
+            get(workspace::read)
+                .put(workspace::update)
+                .delete(workspace::delete),
+        )
         .route("/rename", post(workspace::rename))
         .route("/blob", get(workspace::blob))
         .route("/search", get(workspace::search))

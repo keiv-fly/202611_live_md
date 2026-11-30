@@ -222,6 +222,34 @@ function workspace(email: string, spaces:Space[], current:Space) {
       activate(active);
     }
   }
+  function deleteFile(path: string) {
+    const d = dialog('Delete Markdown file?');
+    const actions = el('div', 'delete-actions');
+    const cancel = button('Cancel', () => d.close());
+    actions.append(cancel, button('Delete file', async () => {
+      d.close();
+      const { warning } = await api<{ warning: string | null }>('file', { path }, 'DELETE');
+      await forgetFile(path);
+      if (warning) report(warning);
+    }, 'danger'));
+    d.append(el('p', '', `${path} and any discussions will be removed. Review and commit the deletion in Source Control.`), actions);
+    cancel.focus();
+  }
+  async function forgetFile(path: string) {
+    files = files.filter((file) => file !== path);
+    const currentTab = tabs[active];
+    for (let i = tabs.length - 1; i >= 0; i--) {
+      if (tabs[i].path === path) tabs.splice(i, 1);
+    }
+    if (currentTab?.path === path) {
+      activate(Math.min(active, tabs.length - 1));
+    } else {
+      active = tabs.indexOf(currentTab);
+      save();
+      drawTabs();
+      await setPanel(panel);
+    }
+  }
   function openFile(path: string, mode?: Mode, line?: number) {
     for(let dir=path.split('/').slice(0,-1).join('/');dir;dir=dir.split('/').slice(0,-1).join('/'))expanded.add(dir);
     let i = tabs.findIndex((t) => t.path === path && (!mode || t.layout.mode === mode));
@@ -274,6 +302,9 @@ function workspace(email: string, spaces:Space[], current:Space) {
     if (tab) {
       badge.textContent = 'Connecting…';
       session = new Session(tab.path, email, tab.layout, save, (s) => (badge.textContent = s));
+      session.provider.on('closed', ({ code }) => {
+        if (code === 4404) void forgetFile(tab.path).catch(report);
+      });
       view.append(session.root);
     } else {
       const empty = el('div', 'welcome');
@@ -326,7 +357,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
         const item=button(name,()=>openFile(path),'file '+(session?.path===path?'current':''));
         item.prepend(el('span','md-icon','M↓'));
         item.title=path;
-        parents.get(parts.join('/'))?.append(item);
+        const row = el('div', 'file-row');
+        const remove = button('Delete', () => deleteFile(path), 'smallbtn danger');
+        remove.setAttribute('aria-label', 'Delete ' + path);
+        row.append(item, remove);
+        parents.get(parts.join('/'))?.append(row);
       }
       if(!files.length && !folders.length)box.append(el('p','empty','Create a file or folder.'));
     } else if (p === 'Search') {
@@ -375,12 +410,14 @@ function workspace(email: string, spaces:Space[], current:Space) {
       input = el('input');
     input.placeholder = 'Find an action or file';
     const list = el('div', 'palette');
+    const path = session?.path;
     d.append(input, list);
     const items: [string, () => unknown][] = [
       ['Settings', openSettings],
       ['Change password', openSettings],
       ['Create Markdown file', newFile],
       ['Rename current file', renameFile],
+      ...(path ? [['Delete current file', () => deleteFile(path)] as [string, () => unknown]] : []),
       ...(isAdmin ? [['Workspace admin', () => location.assign(settingsUrl('workspace'))] as [string, () => unknown]] : []),
       ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
       ['Toggle split panes', () => session?.setSplit()],

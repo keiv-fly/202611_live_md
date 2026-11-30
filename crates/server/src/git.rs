@@ -233,6 +233,33 @@ pub fn execute(
     user_email: &str,
     req: GitRequest,
 ) -> Result<Value, String> {
+    execute_inner(repo, index_dir, user_email, req, &[])
+}
+
+pub fn stage_deletion(
+    repo: &Path,
+    index_dir: &Path,
+    user_email: &str,
+    paths: &[&str],
+) -> Result<(), String> {
+    let req = GitRequest {
+        action: "auto_stage_delete".into(),
+        path: None,
+        staged: None,
+        message: None,
+        revision: None,
+        remote: None,
+    };
+    execute_inner(repo, index_dir, user_email, req, paths).map(|_| ())
+}
+
+fn execute_inner(
+    repo: &Path,
+    index_dir: &Path,
+    user_email: &str,
+    req: GitRequest,
+    deleted_paths: &[&str],
+) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let key = format!("{:x}", Sha256::digest(user_email.as_bytes()));
     let dir = index_dir.join(key);
@@ -314,6 +341,14 @@ pub fn execute(
                 return Ok(json!({"text":""}));
             }
             git.run(&["add", "-A", "--", path])?
+        }
+        "auto_stage_delete" if !deleted_paths.is_empty() => {
+            if merging {
+                return Ok(json!({"text":""}));
+            }
+            let mut args = vec!["update-index", "--force-remove", "--"];
+            args.extend_from_slice(deleted_paths);
+            git.run(&args)?
         }
         "stage" | "stage_pair" if !path.is_empty() => {
             if base != head {

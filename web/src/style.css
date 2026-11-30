@@ -262,6 +262,14 @@ label {
   padding: 7px 8px;
   overflow-wrap: anywhere;
 }
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.file-row .file {
+  min-width: 0;
+}
 .file.current,
 .mode.chosen,
 .chip.selected {
@@ -572,6 +580,11 @@ dialog form {
 }
 dialog .primary {
   justify-self: end;
+}
+.delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .palette {
   display: grid;

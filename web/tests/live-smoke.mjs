@@ -57,8 +57,8 @@ async function stop() {
     child = undefined;
   }
 }
-function request(path, cookie, body) {
-  return fetch(origin + '/api/' + path, { method: body ? 'POST' : 'GET', headers: {
+function request(path, cookie, body, method = body ? 'POST' : 'GET') {
+  return fetch(origin + '/api/' + path, { method, headers: {
     origin, ...(cookie && { cookie }), 'content-type': 'application/json'
   }, body: body && JSON.stringify(body) });
 }
@@ -216,7 +216,46 @@ try {
   const reopened = await connect(aCookie, owner);
   assert.equal(reopened.text.toString(), expected);
   assert.equal(Y.createAbsolutePositionFromRelativePosition(position, reopened.doc)?.index, 6);
-  console.log('Invitation redemption, concurrent edits, presence, branch isolation, session revocation and restart recovery passed.');
+
+  const discussion = 'Smoke.comments.json';
+  const sidecar = {version:1, documentId:'smoke', threads:{}};
+  assert.equal((await request('file', aCookie, {path:discussion, text:JSON.stringify(sidecar)}, 'PUT')).status, 200);
+  const git = async (action, options = {}) => {
+    const response = await request('git', aCookie, {action, ...options});
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    return result;
+  };
+  const deleteFile = (path, cookie = aCookie) => request('file', cookie, {path}, 'DELETE');
+  await git('commit', {message:'Save smoke document and discussions'});
+  assert.equal((await deleteFile('Smoke.md', '')).status, 401);
+  assert.equal((await deleteFile(discussion)).status, 400);
+  const closed = new Promise((resolve) => reopened.provider.once('closed', resolve));
+  const deletion = await deleteFile('Smoke.md');
+  assert.equal(deletion.status, 200, await deletion.clone().text());
+  assert.deepEqual(await deletion.json(), {ok:true, warning:null});
+  await until(() => !reopened.provider.shouldConnect, 'deleted document websocket close');
+  assert.equal((await closed).code, 4404);
+  assert.equal((await deleteFile('Smoke.md')).status, 404);
+  assert.ok(!(await (await request('files', aCookie)).json()).files.includes('Smoke.md'));
+  assert.deepEqual((await (await request('search?q=hello', aCookie)).json()).results, []);
+  assert.equal((await request('file?path=' + discussion, aCookie)).status, 404);
+  assert.equal((await request('file?path=Smoke.md&branch=review', aCookie)).status, 200);
+  assert.deepEqual((await git('status')).staged, [discussion, 'Smoke.md']);
+  assert.match((await git('diff', {path:'Smoke.md', staged:true})).text, /deleted file mode/);
+  await git('unstage', {path:discussion});
+  await git('stage', {path:discussion});
+  await git('commit', {message:'Delete smoke document and discussions'});
+  assert.equal(execFileSync('git', ['diff-tree', '--no-commit-id', '--name-status', '-r', 'HEAD'], {
+    cwd:join(data, 'repo'), encoding:'utf8'
+  }).trim(), `D\t${discussion}\nD\tSmoke.md`);
+
+  const draft = 'a'.repeat(252) + '.md';
+  assert.equal((await request('files', aCookie, {path:draft, text:'uncommitted draft'})).status, 200);
+  const draftDeletion = await deleteFile(draft);
+  assert.equal(draftDeletion.status, 200, await draftDeletion.text());
+  assert.deepEqual((await git('status')).staged, []);
+  console.log('Invitation redemption, concurrent edits, presence, branch isolation, session revocation, restart recovery, and file deletion passed.');
 } finally {
   await stop();
   await rm(data, {recursive:true, force:true});

@@ -1,7 +1,7 @@
 use super::*;
 use axum::{
     extract::{
-        ws::{Message as Frame, WebSocket, WebSocketUpgrade},
+        ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade},
         Query,
     },
     Extension,
@@ -251,7 +251,7 @@ pub async fn upgrade(
     }
     let name = q.path.clone();
     let state = app.clone();
-    let (events, hello) = run(move || {
+    let (events, channel, hello) = run(move || {
         let mut rooms = state.workspace.lock().unwrap();
         if !rooms.contains_key(&name) {
             rooms.insert(name.clone(), Room::open(&state, &name)?);
@@ -270,6 +270,7 @@ pub async fn upgrade(
             .map_err(|_| Error::bad("Invalid awareness state"))?;
         Ok((
             room.events.subscribe(),
+            room.events.downgrade(),
             vec![
                 Message::Sync(SyncMessage::SyncStep1(sv)).encode_v1(),
                 Message::Awareness(presence).encode_v1(),
@@ -279,7 +280,7 @@ pub async fn upgrade(
     .await?;
     Ok(ws
         .max_message_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| session(socket, app, q.path, user, events, hello)))
+        .on_upgrade(move |socket| session(socket, app, q.path, user, events, channel, hello)))
 }
 async fn session(
     mut socket: WebSocket,
@@ -287,6 +288,7 @@ async fn session(
     name: String,
     user: auth::User,
     mut events: broadcast::Receiver<Vec<u8>>,
+    channel: broadcast::WeakSender<Vec<u8>>,
     hello: Vec<Vec<u8>>,
 ) {
     let id = Uuid::new_v4();
@@ -306,10 +308,13 @@ async fn session(
             frame=socket.recv()=>match frame{
                 Some(Ok(Frame::Binary(bytes)))=>{
                     let state=app.clone();let path=name.clone(); let token=user.token.clone();
+                    let channel=channel.clone();
                     let reply=run(move||{
                         let email=workspace_identity(&state,&token)?;
                         let mut rooms=state.workspace.lock().unwrap();
-                        let room=rooms.get_mut(&path).ok_or_else(||Error::bad("Room closed"))?;
+                        let room=rooms.get_mut(&path)
+                            .filter(|room| channel.upgrade().is_some_and(|sender| sender.same_channel(&room.events)))
+                            .ok_or_else(||Error::bad("Room closed"))?;
                         if room.closed{return Err(Error::bad("Room is restarting"))}
                         room.receive(&state,&path,id,&email,&bytes)
                     }).await;
@@ -324,9 +329,21 @@ async fn session(
             }
         }
     }
+    if channel.upgrade().is_none() {
+        let _ = socket
+            .send(Frame::Close(Some(CloseFrame {
+                code: 4404,
+                reason: "File removed".into(),
+            })))
+            .await;
+    }
     drop(events);
     let mut rooms = app.workspace.lock().unwrap();
-    if let Some(room) = rooms.get_mut(&name) {
+    if let Some(room) = rooms.get_mut(&name).filter(|room| {
+        channel
+            .upgrade()
+            .is_some_and(|sender| sender.same_channel(&room.events))
+    }) {
         room.leave(id);
         if room.events.receiver_count() == 0 {
             rooms.remove(&name);

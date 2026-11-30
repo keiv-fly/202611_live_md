@@ -380,6 +380,89 @@ pub async fn update(
     })
     .await
 }
+pub async fn delete(
+    branches::Branch(app): branches::Branch,
+    Extension(user): Extension<auth::User>,
+    Json(req): Json<FileQuery>,
+) -> Api {
+    run(move || {
+        let mut rooms = app.workspace.lock().unwrap();
+        let stem = req
+            .path
+            .strip_suffix(".md")
+            .ok_or_else(|| Error::bad("Expected a Markdown file"))?;
+        let side_name = format!("{stem}.comments.json");
+        let doc = safe_path(&app.repo, &req.path)?;
+        let side = doc.with_extension("comments.json");
+        let db = app.db.lock().unwrap();
+        recover_writes(&db, &app.repo)?;
+        if doc.is_dir() {
+            return Err(Error::bad("Expected a regular file"));
+        }
+        if !doc.is_file() {
+            return Err(Error(StatusCode::NOT_FOUND, "File not found".into()));
+        }
+        let has_side = match fs::symlink_metadata(&side) {
+            Ok(meta) if meta.is_file() => true,
+            Ok(_) => return Err(Error::bad("Expected a regular discussion file")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+                ) =>
+            {
+                false
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        let tx = db.unchecked_transaction()?;
+        tx.execute("DELETE FROM snapshots WHERE path=?", [&req.path])?;
+        tx.execute("DELETE FROM search_index WHERE path=?", [&req.path])?;
+
+        // Keep both files available for rollback until the database changes commit.
+        let backup = doc.with_file_name(format!(".delete-{}", Uuid::new_v4()));
+        fs::create_dir(&backup)?;
+        let mut moved = Vec::new();
+        let result = (|| -> Result<()> {
+            for (file, name) in [(&doc, "document"), (&side, "discussion")] {
+                if file == &side && !has_side {
+                    continue;
+                }
+                let saved = backup.join(name);
+                fs::rename(file, &saved)?;
+                moved.push((file, saved));
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for (file, saved) in moved.into_iter().rev() {
+                fs::rename(saved, file)?;
+            }
+            fs::remove_dir(&backup)?;
+            return Err(error);
+        }
+        rooms.remove(&req.path);
+        if let Err(error) = fs::remove_dir_all(&backup) {
+            eprintln!("Could not clean up deleted document backup: {error}");
+        }
+
+        let warning = git::stage_deletion(
+            &app.repo,
+            &app.data.join("indexes"),
+            &user.email,
+            &[&req.path, &side_name],
+        )
+        .err()
+        .map(|error| {
+            eprintln!("Automatic staging failed: {error}");
+            "File deleted. Stage the deletion in Source Control before committing."
+        });
+        Ok(Json(json!({"ok":true,"warning":warning})))
+    })
+    .await
+}
 pub async fn search(branches::Branch(app): branches::Branch, Query(q): Query<Search>) -> Api {
     run(move||{
         let query=q.q.split_whitespace().take(24).map(|s|format!("\"{}\"*",s.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
