@@ -1,0 +1,63 @@
+# Live Markdown
+
+A browser workspace for collaborative Markdown, meeting notes, process documents, and customer journeys. The browser UI uses TypeScript and CodeMirror. A Rust server handles live editing, email access, Git, and search. The document library runs natively and as WebAssembly.
+
+## Run locally
+
+Install Git, Rust, Node.js 22.12+ and pnpm. From the project root:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
+./scripts/build-web.sh
+LIVE_MD_OWNER=owner@example.com LIVE_MD_DEV_MAIL=1 cargo run -p live-md-server
+```
+
+Open http://127.0.0.1:3000 and enter the owner's email. In loopback development mode the sign-in code appears in the server terminal. Invite a second email and use a separate browser profile to try live editing.
+
+## Production deployment on olsi.cc
+
+Point `olsi.cc` and `md.olsi.cc` at the Caddy host. From a checkout on that host, build as your regular SSH user and run the installer as root.
+
+```sh
+./scripts/build-web.sh
+cargo build --locked --release -p live-md-server
+sudo ./scripts/deploy-production.sh --owner owner@example.com
+```
+
+The installer starts a dedicated systemd service on `127.0.0.1:4327` and adds two exact Caddy hostnames. It validates Caddy before reloading and checks the app before switching public traffic. It keeps release directories and configuration backups under `/opt/live-md`. On failure it restores the previous release and configuration. Documents, Git metadata, and identity state live in `/var/lib/live-md`, outside the release. Back up that directory before manual changes.
+
+The initial configuration is in `/etc/live-md/production.env`. Configure an authenticated SMTP relay with a sendmail-compatible executable such as `msmtp`. Set `LIVE_MD_SENDMAIL` to its absolute path and `LIVE_MD_MAIL_FROM` to the relay's verified sender address. Make the relay configuration readable by the `live-md` service user and keep credentials outside the repository. Restart the service after changing its environment file.
+
+Generate a one-time owner registration link over SSH. It expires after 24 hours and grants access to the configured owner. A new link invalidates the previous unused link.
+
+```sh
+sudo ./scripts/deploy-production.sh --owner-link
+```
+
+## Workspace configuration
+
+The server keeps its dedicated repository, local collaboration state, search index, and private staging indexes under `LIVE_MD_DATA` (default `.live-md`). Back up the entire directory to preserve uncommitted drafts. To start from GitHub, set `LIVE_MD_REMOTE` before the first launch and configure Git credentials for the service account. The Source Control panel operates on this dedicated repository. A commit saves a local checkpoint, and Push sends it to the configured remote.
+
+For email delivery, configure a sendmail-compatible executable with `LIVE_MD_SENDMAIL` and disable development mail. For deployment, configure an HTTPS reverse proxy that forwards WebSockets, set `LIVE_MD_ORIGIN` to its public origin, and set `LIVE_MD_BIND` to the listening address. `LIVE_MD_WEB` selects the built static asset directory.
+
+## Document format
+
+A classed heading such as `## Discover {.stage}` becomes a column when the stage filter is active. A sibling `name.comments.json` stores thread messages, quoted passages, contextual anchors, and source ranges. Both files can be staged in Git. See [Implementation spec](design/20261130_spec1.md).
+
+## Checks
+
+```sh
+cargo test --workspace
+pnpm --dir web run check
+```
+
+After building both targets, check native/WebAssembly parity and collaboration across a server restart:
+
+```sh
+cargo run -q -p live-document --example parity_fixture | node crates/document/tests/wasm-parity.mjs
+cargo build -p live-md-server
+node web/tests/live-smoke.mjs
+```
+
+The live test uses Node.js 24+, a temporary workspace, and two independent authenticated WebSocket clients. LLM text completion is deferred.

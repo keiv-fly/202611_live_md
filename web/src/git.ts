@@ -1,0 +1,88 @@
+import {api, button, dialog, el, report} from './dom';
+import './git.css';
+
+type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; ahead:number; behind:number; stale:boolean};
+type Result = {text:string};
+const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
+export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void){
+  const status=await git<Status>('status');
+  branch(status.branch);
+  const panel=el('section','git-panel');
+  container.replaceChildren(panel);
+  const refresh=()=>gitPanel(container,branch,openFile);
+  const change=async(action:string,options:Record<string,unknown>={})=>{
+    const result=await git<Result>(action,options);
+    await refresh();
+    if(result.text)report(result.text);
+  };
+  const showDiff=async(path:string,staged:boolean,revision?:string)=>{
+    const {text}=await git<Result>('diff',{path,staged,revision});
+    const d=dialog(path||'Commit changes');
+    d.classList.add('git-dialog');
+    const lines=el('pre','diff');
+    for(const line of text.split('\n')){
+      const style=line.startsWith('+')?'added':line.startsWith('-')?'removed':line.startsWith('@@')?'hunk':'';
+      lines.append(el('span',style,line+'\n'));
+    }
+    d.append(lines);
+  };
+  const history=async()=>{
+    const {text}=await git<Result>('history');
+    const d=dialog('Commit history');
+    d.classList.add('git-dialog');
+    for(const line of text.split('\n')){
+      const match=/^([0-9a-f]{40}) (.*)$/.exec(line);
+      if(match)d.append(button(match[1].slice(0,7)+' · '+match[2],()=>showDiff('',false,match[1]),'git-history'));
+      else if(line.trim())d.append(el('div','git-history-path',line));
+    }
+  };
+  const row=el('div','git-actions');
+  row.append(button('Pull',()=>change('pull')),button('Push',()=>change('push')),button('History',history),button('Refresh',refresh));
+  const switcher=button('Switch branch',async()=>{
+    const options=await api<{branches:string[]}>('branches');
+    const d=dialog('Switch branch');
+    for(const name of options.branches){
+      d.append(button(name,()=>{const next=new URL(location.href);next.searchParams.set('branch',name);location.assign(next.href);},'git-history'));
+    }
+  });
+  const message=el('textarea');
+  message.placeholder='Commit message';message.setAttribute('aria-label','Commit message');
+  message.value=sessionStorage.getItem('git-message:'+status.branch)||'';
+  message.oninput=()=>sessionStorage.setItem('git-message:'+status.branch,message.value);
+  const submit=button('Commit staged changes',async()=>{
+    await git<Result>('commit',{message:message.value});
+    sessionStorage.removeItem('git-message:'+status.branch);await refresh();
+  },'primary');
+  panel.append(el('h3','',status.branch),switcher,el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'),row,message,submit);
+  if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));
+  const conflict=async(path:string)=>{
+    const versions=await git<Record<string,string|null>>('conflict',{path});
+    const d=dialog('Resolve '+path);d.classList.add('git-dialog');
+    for(const key of ['base','current','incoming']){
+      const group=el('details'), heading=el('summary','',key);
+      group.append(heading,el('pre','diff',versions[key]??'(absent)')); d.append(group);
+    }
+    if(path.endsWith('.md'))d.append(button('Edit merged document',()=>{d.close();openFile(path);}));
+    else {
+      const {text}=await api<Result>('file?path='+encodeURIComponent(path));
+      const field=el('textarea'); field.value=text;d.append(field,button('Save resolved sidecar',async()=>{
+        JSON.parse(field.value);await api('file',{path,previous:text,text:field.value},'PUT');d.close();await refresh();
+      }));
+    }
+  };
+  for(const [label,files,staged] of [['Conflicts',status.conflicts,false],['Staged changes',status.staged,true],['Changes',status.changes,false]] as const){
+    if(!files.length)continue;
+    panel.append(el('h4','sectionlabel',label+' · '+files.length));
+    for(const path of files){
+      const r=el('div','git-file');
+      r.append(button(path,()=>label==='Conflicts'?conflict(path):showDiff(path,staged),'git-path'));
+      const toggle=button(staged?'−':'+',()=>change(staged?'unstage':'stage',{path}));
+      if(!staged && path.endsWith('.md') && status.paired?.includes(path)){
+        const pair=button('＋₂',()=>change('stage_pair',{path}));
+        pair.title='Stage document and discussion';pair.setAttribute('aria-label',pair.title);r.append(pair);
+      }
+      toggle.title=staged?'Unstage '+path:'Stage '+path;toggle.setAttribute('aria-label',toggle.title);r.append(toggle);panel.append(r);
+    }
+  }
+  if(!status.changes.length&&!status.staged.length&&!status.conflicts.length)panel.append(el('p','quiet','Working tree clean.'));
+}
