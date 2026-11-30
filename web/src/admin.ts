@@ -1,16 +1,19 @@
-import { api, button, dialog, el } from './dom';
+import { api, button, el } from './dom';
 
 type Directory = {
   members: string[];
   invitations: { email: string; expires: number }[];
 };
 
-export function openAdmin(owner: string) {
-  const panel = dialog('Workspace admin');
-  panel.classList.add('admin-panel');
+export function adminPage(owner: string) {
+  document.title = 'Workspace admin · Folio';
+  const panel = el('section', 'admin-panel');
+  const back = el('a', 'quiet', '← Workspace');
+  back.href = '/' + location.search;
+  panel.append(back, el('h1', '', 'Workspace admin'));
   panel.setAttribute('aria-label', 'Workspace admin');
   const form = el('form', 'admin-invite');
-  const label = el('label', '', 'Invite by email');
+  const label = el('label', '', 'Member email');
   const email = el('input');
   email.type = 'email';
   email.required = true;
@@ -18,11 +21,14 @@ export function openAdmin(owner: string) {
   label.append(email);
   const send = el('button', 'primary', 'Send invitation');
   send.type = 'submit';
-  form.append(label, send);
+  const add = el('button', 'primary', 'Add member');
+  add.type = 'submit';
+  form.append(label, add, send);
+  const hint = el('p', 'login-note', 'Added members can request a sign-in code. Send an invitation to email them a sign-in link.');
   const feedback = el('p', 'admin-feedback');
   feedback.setAttribute('role', 'status');
   const directory = el('div', 'directory');
-  panel.append(form, feedback, directory);
+  panel.append(form, hint, feedback, directory);
 
   function section(title: string, count: number) {
     const block = el('section');
@@ -72,7 +78,7 @@ export function openAdmin(owner: string) {
   function setBusy(value: boolean) {
     busy = value;
     panel.setAttribute('aria-busy', String(value));
-    for (const control of panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>('form input, form button, .directory button'))
+    for (const control of panel.querySelectorAll<HTMLInputElement | HTMLButtonElement>('.admin-invite input, .admin-invite button, .directory button'))
       control.disabled = value;
   }
   async function load() {
@@ -102,7 +108,54 @@ export function openAdmin(owner: string) {
   form.onsubmit = (event) => {
     event.preventDefault();
     const address = email.value.trim();
-    void mutate('invite', address, 'Invitation sent to ' + address + '.', true);
+    if (event.submitter === send)
+      void mutate('invite', address, 'Invitation sent to ' + address + '.', true);
+    else
+      void mutate('admin/members/add', address, address + ' can now sign in using an email code.', true);
   };
-  void load().then(() => { if (panel.open) email.focus(); });
+  const remotes = remoteSettings();
+  panel.append(remotes);
+  void load();
+  if (location.hash === '#remotes') requestAnimationFrame(() => remotes.scrollIntoView());
+  return panel;
+}
+
+function remoteSettings() {
+  const section = el('section');
+  section.id = 'remotes';
+  const list = el('p', 'login-note');
+  const form = el('form', 'password-form');
+  const nameLabel = el('label', '', 'Remote name'), name = el('input');
+  name.required = true;
+  name.value = 'origin';
+  nameLabel.append(name);
+  const urlLabel = el('label', '', 'GitHub repository URL'), url = el('input');
+  url.required = true;
+  url.type = 'url';
+  url.placeholder = 'https://github.com/team/notes.git';
+  urlLabel.append(url);
+  const submit = el('button', 'primary', 'Add remote');
+  const feedback = el('p', 'admin-feedback');
+  feedback.setAttribute('role', 'status');
+  form.append(nameLabel, urlLabel, submit, feedback);
+  section.append(el('h2', '', 'Source control remotes'), list, form,
+    el('p', 'login-note', 'Use the repository for your workspace documents. Pushes and private repositories require Git credentials on the server.'));
+  async function refresh() {
+    const {remotes} = await api<{remotes:string[]}>('admin/remotes');
+    list.textContent = remotes.length ? 'Configured remotes: ' + remotes.join(', ') : 'No remotes configured.';
+    if (remotes.includes(name.value)) name.value = '';
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      await api('admin/remotes', {name:name.value, url:url.value});
+      feedback.textContent = 'Remote added. Select it in Source Control to pull or push.';
+      url.value = '';
+      await refresh();
+    } catch (error) { feedback.textContent = String(error); }
+    finally { submit.disabled = false; }
+  };
+  void refresh().catch(error => { feedback.textContent = String(error); });
+  return section;
 }

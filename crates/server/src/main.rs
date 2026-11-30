@@ -3,6 +3,7 @@ mod auth;
 mod branches;
 mod git;
 mod live;
+mod passwords;
 mod workspace;
 
 use axum::{
@@ -22,7 +23,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Debug)]
 struct Error(StatusCode, String);
@@ -181,10 +182,13 @@ async fn main() -> anyhow::Result<()> {
     });
     let protected = Router::new()
         .route("/branches", get(branches::list))
-        .route("/me", get(auth::me))
-        .route("/logout", post(auth::logout))
         .route("/invite", post(admin::invite))
         .route("/admin/users", get(admin::users))
+        .route("/admin/members/add", post(admin::add_member))
+        .route(
+            "/admin/remotes",
+            get(admin::remotes).post(admin::add_remote),
+        )
         .route("/admin/members/remove", post(admin::remove_member))
         .route("/admin/invitations/revoke", post(admin::revoke))
         .route("/files", get(workspace::files).post(workspace::create))
@@ -194,9 +198,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/search", get(workspace::search))
         .route("/live", get(live::upgrade))
         .route("/git", post(workspace::git))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            passwords::require_setup,
+        ))
+        .route("/me", get(auth::me))
+        .route("/logout", post(auth::logout))
+        .route("/password", post(passwords::save))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorized));
     let api = Router::new()
         .merge(protected)
+        .route("/password/login", post(passwords::login))
         .route("/login", post(auth::login))
         .route("/redeem", post(auth::redeem))
         .route("/verify", post(auth::verify))
@@ -204,6 +216,10 @@ async fn main() -> anyhow::Result<()> {
     let web = env::var("LIVE_MD_WEB").unwrap_or_else(|_| "web/dist".into());
     let router = Router::new()
         .nest("/api", api)
+        .route_service(
+            "/admin",
+            ServeFile::new(PathBuf::from(&web).join("index.html")),
+        )
         .fallback_service(ServeDir::new(web))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .with_state(app);

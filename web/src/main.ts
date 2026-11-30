@@ -3,8 +3,9 @@ import { loadRust } from './model';
 import { Session, modes, type Layout, type Mode } from './editor';
 import { comments } from './comments';
 import { gitPanel } from './git';
-import { openAdmin } from './admin';
+import { adminPage } from './admin';
 import { themeControl } from './theme';
+import { passwordForm } from './password';
 import './style.css';
 
 const app = document.querySelector<HTMLElement>('#app')!;
@@ -28,10 +29,27 @@ function login() {
   email.required = true;
   email.placeholder = 'you@company.com';
   label.append(email);
-  const submit = el('button', 'primary', 'Send sign-in code');
+  const passwordLabel = el('label', '', 'Password');
+  const password = el('input');
+  password.type = 'password';
+  password.autocomplete = 'current-password';
+  password.required = true;
+  passwordLabel.append(password);
+  const submit = el('button', 'primary', 'Sign in');
   submit.type = 'submit';
   const info = el('p', 'login-note', 'Use your invited workspace email.');
-  form.append(title, info, label, submit);
+  let emailLogin = false;
+  const useEmail = button('Sign in with an email code', () => {
+    emailLogin = true;
+    passwordLabel.remove();
+    useEmail.remove();
+    title.textContent = 'Sign in by email';
+    info.textContent = 'Verify your email to set your first password or sign in.';
+    submit.textContent = 'Send sign-in code';
+    form.append(button('Back to password sign-in', login, 'quiet'));
+    email.focus();
+  }, 'quiet');
+  form.append(title, info, label, passwordLabel, submit, useEmail);
   sheet.append(identity, form);
   frame.append(themeControl(), sheet);
   app.replaceChildren(frame);
@@ -40,7 +58,10 @@ function login() {
     e.preventDefault();
     submit.disabled = true;
     try {
-      if (code) {
+      if (!emailLogin) {
+        await api('password/login', {email: email.value, password: password.value});
+        await start();
+      } else if (code) {
         await api('verify', { email: email.value, code: code.value });
         await start();
       } else {
@@ -57,7 +78,7 @@ function login() {
         info.textContent = 'Enter the code sent to your workspace email.';
         submit.textContent = 'Open workspace';
         code.focus();
-        form.append(button('Use another email', login, 'quiet'));
+
       }
     } catch (error) {
       report(error);
@@ -75,6 +96,13 @@ const icons: Record<Panel, string> = {
   Comments: '▢',
   'Source Control': '⑂',
 };
+function openAdmin() {
+  location.assign('/admin' + location.search);
+}
+function changePassword() {
+  const d = dialog('Change password');
+  d.append(passwordForm(false, () => { d.close(); report('Password changed.'); }));
+}
 function workspace(email: string, isAdmin: boolean) {
   const key =
     'folio/layout/' + email + '/' + (new URLSearchParams(location.search).get('branch') || '');
@@ -101,7 +129,9 @@ function workspace(email: string, isAdmin: boolean) {
     view = el('div', 'view'),
     badge = el('span', 'connection', 'Workspace'),
     branch = el('span', 'branch', '⑂ Git'),
-    account = el('span', 'account', email);
+    account = button(email, changePassword, 'account');
+  account.title = 'Change password';
+  account.setAttribute('aria-label', 'Change password for ' + email);
   const grow = el('span', 'grow');
   top.append(
     brand(),
@@ -110,7 +140,7 @@ function workspace(email: string, isAdmin: boolean) {
     grow,
     button('⌕  Commands', palette, 'command'),
     themeControl(),
-    ...(isAdmin ? [button('Admin', () => openAdmin(email), 'invite')] : []),
+    ...(isAdmin ? [button('Admin', openAdmin, 'invite')] : []),
     account,
   );
   foot.append(branch, badge, el('span', 'grow'), el('span', '', 'Markdown'));
@@ -309,7 +339,7 @@ function workspace(email: string, isAdmin: boolean) {
     } else if (p === 'Comments') {
       if (session) await comments(box, session);
       else box.append(el('p', 'empty', 'Open a file to see its discussions.'));
-    } else await gitPanel(box, setBranch, openFile);
+    } else await gitPanel(box, setBranch, openFile, isAdmin);
   }
   function palette() {
     const d = dialog('Commands'),
@@ -318,9 +348,10 @@ function workspace(email: string, isAdmin: boolean) {
     const list = el('div', 'palette');
     d.append(input, list);
     const items: [string, () => unknown][] = [
+      ['Change password', changePassword],
       ['Create Markdown file', newFile],
       ['Rename current file', renameFile],
-      ...(isAdmin ? [['Workspace admin', () => openAdmin(email)] as [string, () => unknown]] : []),
+      ...(isAdmin ? [['Workspace admin', openAdmin] as [string, () => unknown]] : []),
       ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
       ['Toggle split panes', () => session?.setSplit()],
       ['Copy selection as Markdown', () => session?.copy()],
@@ -395,7 +426,7 @@ async function start() {
     app.replaceChildren(frame);
     return;
   }
-  let user: { email: string; isAdmin: boolean };
+  let user: { email: string; isAdmin: boolean; needsPassword: boolean };
   try {
     user = await api('me');
   } catch (e) {
@@ -404,6 +435,20 @@ async function start() {
       return;
     }
     throw e;
+  }
+  if (user.needsPassword) {
+    const frame = el('section', 'login'), sheet = el('article', 'sign-in');
+    sheet.append(brand(), el('h1', '', 'Set your initial password'), el('p', 'login-note', user.email),
+      passwordForm(true, () => { void start().catch(report); }),
+      button('Sign out', async () => { await api('logout', {}); login(); }, 'quiet'));
+    frame.append(themeControl(), sheet);
+    app.replaceChildren(frame);
+    return;
+  }
+  if (location.pathname === '/admin') {
+    if (user.isAdmin) app.replaceChildren(adminPage(user.email));
+    else location.replace('/' + location.search);
+    return;
   }
   await loadRust();
   workspace(user.email, user.isAdmin);

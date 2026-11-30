@@ -88,12 +88,28 @@ async function connect(cookie, email, branch = '') {
 try {
   await start();
   const aCookie = await login(owner);
+  const firstPassword = 'first smoke test password';
+  const newPassword = 'changed smoke test password';
+  async function setup(cookie) {
+    assert.equal((await request('files', cookie)).status, 403);
+    assert.equal((await (await request('me', cookie)).json()).needsPassword, true);
+    assert.equal((await request('password', cookie, {password:firstPassword})).status, 200);
+  }
+  await setup(aCookie);
   const directory = async () => (await request('admin/users', aCookie)).json();
   assert.equal((await (await request('me', aCookie)).json()).isAdmin, true);
   assert.equal((await request('admin/users', '')).status, 401);
   assert.equal((await request('admin/members/remove', aCookie, {email:owner})).status, 409);
   assert.equal((await request('invite', aCookie, {email:owner})).status, 409);
   assert.deepEqual(await directory(), { members:[owner], invitations:[] });
+  const direct = 'added@example.test';
+  assert.equal((await request('admin/members/add',aCookie,{email:direct})).status,200);
+  assert.ok((await directory()).members.includes(direct));
+  await setup(await login(direct));
+  assert.equal((await request('admin/members/remove',aCookie,{email:direct})).status,200);
+  const remote = {name:'origin', url:'https://github.com/example/notes.git'};
+  assert.equal((await request('admin/remotes',aCookie,remote)).status,200);
+  assert.deepEqual((await (await request('git',aCookie,{action:'status'})).json()).remotes,['origin']);
   assert.equal((await request('invite', aCookie, {email:guest})).status, 200);
   const token = /#invite=([a-f0-9]{32})/.exec(log)?.[1];
   assert.ok(token, 'invitation contains a one-time token');
@@ -113,7 +129,17 @@ try {
   assert.equal(accepted.status, 200);
   const bCookie = accepted.headers.get('set-cookie').split(';')[0];
   assert.equal((await request('redeem', '', {token})).status, 401);
-  assert.deepEqual(await (await request('me', bCookie)).json(), {email:guest, isAdmin:false});
+  await setup(bCookie);
+  assert.deepEqual(await (await request('me', bCookie)).json(), {email:guest, isAdmin:false, needsPassword:false});
+  assert.equal((await request('admin/remotes',bCookie,remote)).status,403);
+  const passwordLogin = password => request('password/login','',{email:guest,password});
+  const oldLogin = await passwordLogin(firstPassword);
+  assert.equal(oldLogin.status,200);
+  assert.equal((await request('password',bCookie,{currentPassword:'incorrect',password:newPassword})).status,403);
+  assert.equal((await request('password',bCookie,{currentPassword:firstPassword,password:newPassword})).status,200);
+  assert.equal((await request('me',oldLogin.headers.get('set-cookie').split(';')[0])).status,401);
+  assert.equal((await passwordLogin(firstPassword)).status,401);
+  assert.equal((await passwordLogin(newPassword)).status,200);
   assert.deepEqual(await directory(), {members:[owner, guest], invitations:[]});
   for (const endpoint of ['admin/users', 'invite', 'admin/members/remove', 'admin/invitations/revoke']) {
     assert.equal((await request(endpoint, bCookie, endpoint === 'admin/users' ? undefined : {email:owner})).status, 403);

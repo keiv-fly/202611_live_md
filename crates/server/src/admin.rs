@@ -107,6 +107,7 @@ async fn remove(app: App, email: String, member: bool) -> Api {
             if tx.execute("DELETE FROM members WHERE email=?", [&email])? == 0 {
                 return Err(Error::conflict("This person is no longer a member"));
             }
+            tx.execute("DELETE FROM passwords WHERE email=?", [&email])?;
             tx.execute("DELETE FROM sessions WHERE email=?", [&email])?;
         } else if is_member(&tx, &email)? {
             return Err(Error::conflict("This person is already a member"));
@@ -118,6 +119,99 @@ async fn remove(app: App, email: String, member: bool) -> Api {
         tx.execute("DELETE FROM invitation_tokens WHERE email=?", [&email])?;
         tx.execute("DELETE FROM codes WHERE email=?", [&email])?;
         tx.commit()?;
+        Ok(Json(json!({"ok":true})))
+    })
+    .await
+}
+
+pub async fn add_member(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Json(req): Json<Address>,
+) -> Api {
+    app.admin.authorize(&user)?;
+    let email = auth::normalize(&req.email)?;
+    run(move || {
+        let _guard = app.admin.changes.lock().unwrap();
+        let mut db = app.identity_db.lock().unwrap();
+        let tx = db.transaction()?;
+        if tx.execute("INSERT OR IGNORE INTO members(email) VALUES(?)", [&email])? == 0 {
+            return Err(Error::conflict("This person is already a member"));
+        }
+        tx.execute("DELETE FROM invites WHERE email=?", [&email])?;
+        tx.execute("DELETE FROM invitation_tokens WHERE email=?", [&email])?;
+        tx.commit()?;
+        Ok(Json(json!({"ok":true})))
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+pub struct Remote {
+    name: String,
+    url: String,
+}
+
+fn git_remote(app: &App, args: &[&str]) -> Result<String> {
+    let result = std::process::Command::new("git")
+        .current_dir(&app.repo)
+        .arg("remote")
+        .args(args)
+        .output()?;
+    if !result.status.success() {
+        return Err(Error::conflict(
+            "Could not configure this remote. Check the name is available.",
+        ));
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).into_owned())
+}
+pub async fn remotes(State(app): State<App>, Extension(user): Extension<User>) -> Api {
+    app.admin.authorize(&user)?;
+    run(move || {
+        Ok(Json(
+            json!({"remotes":git_remote(&app,&[])?.lines().collect::<Vec<_>>()}),
+        ))
+    })
+    .await
+}
+pub async fn add_remote(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Json(req): Json<Remote>,
+) -> Api {
+    app.admin.authorize(&user)?;
+    let name = req.name.trim();
+    if name.is_empty()
+        || name.len() > 80
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(Error::bad("Use a remote name such as origin or team-repo"));
+    }
+    let url = req.url.trim().trim_end_matches('/');
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    if !url
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(owner, repo)| valid_part(owner) && valid_part(repo.trim_end_matches(".git")))
+    {
+        return Err(Error::bad(
+            "Enter a GitHub HTTPS repository URL such as https://github.com/team/notes.git",
+        ));
+    }
+    let (name, url) = (name.to_owned(), url.to_owned());
+    run(move || {
+        let _guard = app.admin.changes.lock().unwrap();
+        git_remote(&app, &["add", "--", &name, &url])?;
         Ok(Json(json!({"ok":true})))
     })
     .await

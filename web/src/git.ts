@@ -4,13 +4,13 @@ import './git.css';
 type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
 type Result = {text:string};
 const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
-export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void){
+export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void,isAdmin:boolean){
   const remoteKey='git-remote:'+(new URLSearchParams(location.search).get('branch') || '');
   const status=await git<Status>('status',{remote:sessionStorage.getItem(remoteKey)});
   branch(status.branch);
   const panel=el('section','git-panel');
   container.replaceChildren(panel);
-  const refresh=()=>gitPanel(container,branch,openFile);
+  const refresh=()=>gitPanel(container,branch,openFile,isAdmin);
   const change=async(action:string,options:Record<string,unknown>={})=>{
     const result=await git<Result>(action,options);
     await refresh();
@@ -72,6 +72,11 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     sessionStorage.removeItem('git-message:'+status.branch);await refresh();
   },'primary');
   panel.append(el('h3','',status.branch),switcher,remoteLabel);
+  if(isAdmin) {
+    const configure=el('a','quiet','Configure remotes');
+    configure.href='/admin'+location.search+'#remotes';
+    panel.append(configure);
+  } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace owner to add a remote in Admin.'));
   if(status.ahead!==null)panel.append(el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'));
   panel.append(row,message,submit);
   if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));

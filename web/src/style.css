@@ -773,3 +773,9 @@ dialog .primary {
   .admin-panel .admin-invite { grid-template-columns: 1fr; }
   .admin-invite .primary { justify-self: start; }
 }
+
+.admin-panel { margin: 0 auto; height: 100dvh; overflow-y: auto; }
+.admin-panel h1 { font: 500 32px Georgia, serif; }
+.admin-panel .admin-invite { grid-template-columns: 1fr; }
+.admin-panel #remotes { margin-top: 32px; border-top: 1px solid var(--line); }
+.password-form { display: grid; gap: 12px; }

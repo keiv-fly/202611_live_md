@@ -13,7 +13,7 @@ cargo install wasm-bindgen-cli --version 0.2.129 --locked
 LIVE_MD_OWNER=owner@example.com LIVE_MD_DEV_MAIL=1 cargo run -p live-md-server
 ```
 
-Open http://127.0.0.1:3000 and enter the owner's email. In loopback development mode the sign-in code appears in the server terminal. Open **Admin** as the workspace owner to invite a collaborator by email. The panel also lists members and outstanding invitations, can resend or revoke invitations, and can remove a member and end their sessions. Open the invitation in a separate browser profile to try live editing.
+Open http://127.0.0.1:3000, choose **Sign in with an email code**, and enter the owner's email. After verifying the code or accepting an invitation, set your initial password. For later visits, sign in with your password or an email code. Click your email in the toolbar to change your password. In loopback development mode the sign-in code appears in the server terminal. Open **Admin** as the workspace owner to add a member directly or send an email invitation. A directly added member can request a code from the sign-in page. The panel also lists members and outstanding invitations, can resend or revoke invitations, and can remove a member and end their sessions. Open the invitation in a separate browser profile to try live editing.
 
 Use the theme selector on the sign-in screen or workspace toolbar to choose System, Light, or Dark. The browser remembers your choice.
 
@@ -39,7 +39,7 @@ sudo ./scripts/deploy-production.sh --owner-link
 
 ## Workspace configuration
 
-The server keeps its dedicated repository, local collaboration state, search index, and private staging indexes under `LIVE_MD_DATA` (default `.live-md`). Back up the entire directory to preserve uncommitted drafts. To start from GitHub, set `LIVE_MD_REMOTE` before the first launch and configure Git credentials for the service account. The Source Control panel operates on this dedicated repository. A commit saves a local checkpoint, and Push sends it to the configured remote.
+The server keeps its dedicated repository, local collaboration state, search index, and private staging indexes under `LIVE_MD_DATA` (default `.live-md`). Back up the entire directory to preserve uncommitted drafts. To start from GitHub, set `LIVE_MD_REMOTE` before the first launch and configure Git credentials for the service account. To connect an existing workspace, open **Source Control → Configure remotes** as the owner. Enter a name such as `origin` and the GitHub HTTPS URL of your documents repository. Then return to Source Control and select that remote. Git uses the service account’s credentials for private repositories and pushes. The Source Control panel operates on this dedicated repository. A commit saves a local checkpoint, and Push sends it to the configured remote.
 
 For email delivery, configure a sendmail-compatible executable with `LIVE_MD_SENDMAIL` and disable development mail. For deployment, configure an HTTPS reverse proxy that forwards WebSockets, set `LIVE_MD_ORIGIN` to its public origin, and set `LIVE_MD_BIND` to the listening address. `LIVE_MD_WEB` selects the built static asset directory.
 

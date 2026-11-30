@@ -87,17 +87,18 @@ pub fn normalize(value: &str) -> Result<String> {
     }
     Ok(s)
 }
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
 }
-fn hash(s: &str) -> String {
+pub(super) fn hash(s: &str) -> String {
     format!("{:x}", Sha256::digest(s.as_bytes()))
 }
 pub fn init(db: &Connection, owner: &str) -> rusqlite::Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS members(email TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS passwords(email TEXT PRIMARY KEY, encoded TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS invites(email TEXT PRIMARY KEY,expires INTEGER);
 CREATE TABLE IF NOT EXISTS invitation_tokens(email TEXT PRIMARY KEY,digest TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS codes(email TEXT PRIMARY KEY,digest TEXT NOT NULL, issued INTEGER NOT NULL, attempts INTEGER DEFAULT 0);
@@ -139,8 +140,10 @@ pub struct Verify {
     email: String,
     code: String,
 }
-pub async fn me(State(app): State<App>, Extension(user): Extension<User>) -> Json<Value> {
-    Json(json!({"email":user.email, "isAdmin":user.email == app.admin.owner}))
+pub async fn me(State(app): State<App>, Extension(user): Extension<User>) -> Api {
+    Ok(Json(
+        json!({"email":user.email, "isAdmin":user.email == app.admin.owner, "needsPassword": !passwords::has_password(&app, &user.email)?}),
+    ))
 }
 
 pub fn issue_invitation(
@@ -220,7 +223,11 @@ pub async fn redeem(State(app): State<App>, Json(req): Json<InviteToken>) -> Res
     finish_login(&app, tx, email)
 }
 
-fn finish_login(app: &App, tx: rusqlite::Transaction<'_>, email: String) -> Result<Response> {
+pub(super) fn finish_login(
+    app: &App,
+    tx: rusqlite::Transaction<'_>,
+    email: String,
+) -> Result<Response> {
     tx.execute(
         "INSERT OR IGNORE INTO members SELECT email FROM invites WHERE email=? AND expires>?",
         params![email, now()],
