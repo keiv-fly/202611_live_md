@@ -1,4 +1,5 @@
 import { api, ask, button, el } from './dom';
+import { passwordForm } from './password';
 
 type Directory = {
   members: string[];
@@ -6,20 +7,64 @@ type Directory = {
   invitations: { email: string; expires: number; role:string }[];
 };
 
-export function adminPage(owner: string, globalAdmin:boolean, picker:HTMLSelectElement) {
-  document.title = 'Workspace admin · Folio';
+export function settingsUrl(section = 'account') {
+  const url = new URL('/settings', location.origin);
+  url.search = location.search;
+  url.searchParams.set('section', section);
+  return url;
+}
+
+export function settingsPage(email:string, workspaceAdmin:boolean, globalAdmin:boolean, picker?:HTMLSelectElement) {
+  document.title = 'Settings · Folio';
   const panel = el('section', 'admin-panel');
   const back = el('a', 'quiet', '← Workspace');
-  back.href = '/' + location.search;
-  panel.append(back, el('h1', '', 'Workspace admin'),picker);
-  if(globalAdmin)panel.append(button('New workspace',async()=>{
-    const name=await ask('New workspace','Workspace name');
-    if(!name)return;
-    const {id}=await api<{id:string}>('workspaces',{name});
-    location.assign('/admin?workspace='+encodeURIComponent(id));
-  },'admin-action'));
-  if(!globalAdmin){panel.append(remoteSettings());return panel;}
-  panel.setAttribute('aria-label', 'Workspace admin');
+  const workspace = new URL('/', location.origin);
+  workspace.search = location.search;
+  workspace.searchParams.delete('section');
+  back.href = workspace.href;
+  panel.append(back, el('h1', '', 'Settings'));
+
+  const nav = el('nav', 'settings-nav');
+  nav.setAttribute('aria-label', 'Settings sections');
+  const sections = [['account', 'Account']];
+  if (workspaceAdmin) sections.push(['workspace', 'Workspace admin']);
+  if (globalAdmin) sections.push(['global', 'Global admin']);
+  const requested = new URLSearchParams(location.search).get('section');
+  const selected = sections.find(([id]) => id === requested) ?? sections[0];
+  for (const [id, title] of sections) {
+    const link = el('a', '', title);
+    link.href = settingsUrl(id).href;
+    if (id === selected[0]) link.setAttribute('aria-current', 'page');
+    nav.append(link);
+  }
+  panel.append(nav);
+  if (selected[0] === 'account') {
+    const feedback = el('p', 'admin-feedback');
+    feedback.setAttribute('role', 'status');
+    panel.append(el('h2', '', 'Change password'), el('p', 'quiet', email),
+      passwordForm(false, () => { feedback.textContent = 'Password changed.'; }), feedback);
+  } else if (selected[0] === 'workspace' && picker) {
+    panel.append(workspaceLabel(picker), remoteSettings());
+  } else if (selected[0] === 'global') {
+    panel.append(button('New workspace', async () => {
+      const name = await ask('New workspace', 'Workspace name');
+      if (!name) return;
+      const {id} = await api<{id:string}>('workspaces', {name});
+      location.assign('/settings?workspace=' + encodeURIComponent(id) + '&section=global');
+    }, 'admin-action'));
+    if (picker) panel.append(el('h2', '', 'Workspace access'), workspaceLabel(picker), memberSettings(email));
+  }
+  return panel;
+}
+
+function workspaceLabel(picker:HTMLSelectElement) {
+  const label = el('label', 'settings-workspace', 'Workspace');
+  label.append(picker);
+  return label;
+}
+
+function memberSettings(owner:string) {
+  const panel = el('section');
   const form = el('form', 'admin-invite');
   const label = el('label', '', 'Member email');
   const email = el('input');
@@ -125,10 +170,7 @@ export function adminPage(owner: string, globalAdmin:boolean, picker:HTMLSelectE
     else
       void mutate('admin/members/add', address, address + ' can now sign in using an email code.', true);
   };
-  const remotes = remoteSettings();
-  panel.append(remotes);
   void load();
-  if (location.hash === '#remotes') requestAnimationFrame(() => remotes.scrollIntoView());
   return panel;
 }
 
@@ -151,9 +193,60 @@ function remoteSettings() {
   feedback.setAttribute('role', 'status');
   form.append(nameLabel, urlLabel, submit, feedback);
   section.append(el('h2', '', 'Source control remotes'), list, form,
-    el('p', 'login-note', 'Enter an existing remote name to change its URL, or a new name to add one. Pushes and private repositories require Git credentials on the server.'));
+    el('p', 'login-note', 'Enter an existing remote name to change its URL, or a new name to add one. Save the remote before setting its token.'));
+  const credentialForm = el('form', 'password-form');
+  const target = el('select'), targetLabel = el('label', '', 'Repository');
+  targetLabel.append(target);
+  const token = el('input'), tokenLabel = el('label', '', 'Fine-grained GitHub token');
+  token.type = 'password';
+  token.autocomplete = 'new-password';
+  token.required = true;
+  tokenLabel.append(token);
+  const save = el('button', 'primary', 'Save token');
+  const status = el('p', 'admin-feedback');
+  status.setAttribute('role', 'status');
+  const remove = button('Remove token', async () => {
+    if (confirm('Remove the saved token for ' + target.selectedOptions[0].textContent + '?'))
+      await updateCredential(null);
+  }, 'admin-action');
+  credentialForm.append(targetLabel, tokenLabel, save, remove, status);
+  section.append(el('h3', '', 'Git credentials'),
+    el('p', 'login-note', 'Workspace members use this token for Pull and Push. Select only this repository on GitHub. Grant Contents read access for Pull or read and write access for Push.'),
+    credentialForm);
+  type Credential = {name:string; url:string; configured:boolean};
+  let credentials:Credential[] = [];
+  function showCredential() {
+    const selected = credentials.find(item => item.name === target.value);
+    token.value = '';
+    save.disabled = token.disabled = !selected;
+    remove.disabled = !selected?.configured;
+    status.textContent = selected ? (selected.configured ? 'Token saved.' : 'No token saved.') : 'Add a GitHub HTTPS remote to set a token.';
+  }
+  target.onchange = showCredential;
+  async function updateCredential(value:string|null) {
+    const selected = credentials.find(item => item.name === target.value);
+    if (!selected) return;
+    credentialForm.inert = true;
+    try {
+      await api('admin/remotes/credential', {name:selected.name, url:selected.url, token:value});
+      selected.configured = value !== null;
+      showCredential();
+    } catch (error) { status.textContent = String(error); }
+    finally { credentialForm.inert = false; }
+  }
+  credentialForm.onsubmit = event => {
+    event.preventDefault();
+    void updateCredential(token.value.trim());
+  };
+  showCredential();
   async function refresh() {
-    const {remotes} = await api<{remotes:string[]}>('admin/remotes');
+    const settings = await api<{remotes:string[]; credentials:Credential[]}>('admin/remotes');
+    const {remotes} = settings;
+    const previous = target.value;
+    credentials = settings.credentials;
+    target.replaceChildren(...credentials.map(item => new Option(item.name + ' · ' + item.url, item.name)));
+    if (credentials.some(item => item.name === previous)) target.value = previous;
+    showCredential();
     list.textContent = remotes.length ? 'Configured remotes: ' + remotes.join(', ') : 'No remotes configured.';
     if (remotes.length && !remotes.includes(name.value)) name.value = remotes[0];
   }

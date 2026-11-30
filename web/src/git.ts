@@ -83,9 +83,12 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   panel.append(el('h3','',status.branch),switcher,remoteLabel);
   if(isAdmin) {
     const configure=el('a','quiet','Configure remotes');
-    configure.href='/admin'+location.search+'#remotes';
+    const url = new URL('/settings', location.origin);
+    url.search = location.search;
+    url.searchParams.set('section', 'workspace');
+    configure.href = url.href;
     panel.append(configure);
-  } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace admin to add a remote in Admin.'));
+  } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace admin to add a remote in Settings.'));
   if(status.ahead!==null)panel.append(el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'));
   panel.append(row,message,submit);
   if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));

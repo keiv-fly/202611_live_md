@@ -198,11 +198,37 @@ fn git_remote(app: &App, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
+fn github_url(url: &str) -> bool {
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    url.strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(owner, repo)| valid_part(owner) && valid_part(repo.trim_end_matches(".git")))
+}
+
 pub async fn remotes(Extension(app): Extension<App>, Extension(user): Extension<User>) -> Api {
     spaces::admin(&app, &user)?;
     run(move || {
+        let _guard = app.admin.changes.lock().unwrap();
+        let names = git_remote(&app, &[])?;
+        let mut credentials = Vec::new();
+        for name in names.lines() {
+            let url = git_remote(&app, &["get-url", "--", name])?;
+            let url = url.trim_end();
+            if github_url(url) {
+                let file = git::credential_file(&app.repo.join(".git"), name);
+                credentials
+                    .push(json!({"name": name, "url": url, "configured": file.try_exists()?}));
+            }
+        }
         Ok(Json(
-            json!({"remotes":git_remote(&app,&[])?.lines().collect::<Vec<_>>()}),
+            json!({"remotes":names.lines().collect::<Vec<_>>(), "credentials":credentials}),
         ))
     })
     .await
@@ -224,19 +250,7 @@ pub async fn add_remote(
         return Err(Error::bad("Use a remote name such as origin or team-repo"));
     }
     let url = req.url.trim().trim_end_matches('/');
-    let valid_part = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 100
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    };
-    if !url
-        .strip_prefix("https://github.com/")
-        .and_then(|path| path.split_once('/'))
-        .is_some_and(|(owner, repo)| valid_part(owner) && valid_part(repo.trim_end_matches(".git")))
-    {
+    if !github_url(url) {
         return Err(Error::bad(
             "Enter a GitHub HTTPS repository URL such as https://github.com/team/notes.git",
         ));
@@ -245,10 +259,61 @@ pub async fn add_remote(
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
         let exists = git_remote(&app, &[])?.lines().any(|remote| remote == name);
+        if exists && git_remote(&app, &["get-url", "--", &name])?.trim_end() != url {
+            git::remove_credential(&git::credential_file(&app.repo.join(".git"), &name))?;
+        }
         git_remote(
             &app,
             &[if exists { "set-url" } else { "add" }, "--", &name, &url],
         )?;
+        Ok(Json(json!({"ok":true})))
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+pub struct RemoteCredential {
+    name: String,
+    url: String,
+    token: Option<String>,
+}
+
+pub async fn set_credential(
+    Extension(app): Extension<App>,
+    Extension(user): Extension<User>,
+    Json(req): Json<RemoteCredential>,
+) -> Api {
+    spaces::admin(&app, &user)?;
+    let path = req
+        .url
+        .strip_prefix("https://github.com/")
+        .filter(|_| github_url(&req.url))
+        .ok_or_else(|| Error::bad("Select a GitHub HTTPS remote"))?
+        .to_owned();
+    if let Some(token) = &req.token {
+        if token.len() > 512
+            || !token.strip_prefix("github_pat_").is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            return Err(Error::bad(
+                "Enter a fine-grained GitHub personal access token",
+            ));
+        }
+    }
+    run(move || {
+        let _guard = app.admin.changes.lock().unwrap();
+        if git_remote(&app, &["get-url", "--", &req.name])?.trim_end() != req.url {
+            return Err(Error::conflict(
+                "Remote changed. Reload the admin page and try again.",
+            ));
+        }
+        let file = git::credential_file(&app.repo.join(".git"), &req.name);
+        if let Some(token) = req.token {
+            git::save_credential(&file, &path, &token)?;
+        } else {
+            git::remove_credential(&file)?;
+        }
         Ok(Json(json!({"ok":true})))
     })
     .await

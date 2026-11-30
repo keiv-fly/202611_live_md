@@ -195,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
             "/admin/remotes",
             get(admin::remotes).post(admin::add_remote),
         )
+        .route("/admin/remotes/credential", post(admin::set_credential))
         .route("/admin/members/remove", post(admin::remove_member))
         .route("/admin/invitations/revoke", post(admin::revoke))
         .route("/folders", post(workspace::folder))
@@ -227,6 +228,10 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api", api)
         .route_service(
             "/admin",
+            ServeFile::new(PathBuf::from(&web).join("index.html")),
+        )
+        .route_service(
+            "/settings",
             ServeFile::new(PathBuf::from(&web).join("index.html")),
         )
         .fallback_service(ServeDir::new(web))

@@ -3,7 +3,7 @@ import { loadRust } from './model';
 import { Session, modes, type Layout, type Mode } from './editor';
 import { comments } from './comments';
 import { gitPanel } from './git';
-import { adminPage } from './admin';
+import { settingsPage, settingsUrl } from './admin';
 import { themeControl } from './theme';
 import { passwordForm } from './password';
 import './style.css';
@@ -96,12 +96,8 @@ const icons: Record<Panel, string> = {
   Comments: '▢',
   'Source Control': '⑂',
 };
-function openAdmin() {
-  location.assign('/admin' + location.search);
-}
-function changePassword() {
-  const d = dialog('Change password');
-  d.append(passwordForm(false, () => { d.close(); report('Password changed.'); }));
+function openSettings() {
+  location.assign(settingsUrl());
 }
 type Space = {id:string; name:string; role:'Admin'|'Contributor'};
 function workspacePicker(spaces: Space[], current: Space) {
@@ -109,7 +105,12 @@ function workspacePicker(spaces: Space[], current: Space) {
   picker.setAttribute('aria-label','Workspace');
   for (const space of spaces) picker.append(new Option(space.name,space.id));
   picker.value=current.id;
-  picker.onchange=()=>location.assign(location.pathname+'?workspace='+encodeURIComponent(picker.value));
+  picker.onchange=()=>{
+    const url = new URL(location.href);
+    url.searchParams.set('workspace', picker.value);
+    url.searchParams.delete('branch');
+    location.assign(url);
+  };
   return picker;
 }
 function workspace(email: string, spaces:Space[], current:Space) {
@@ -139,9 +140,8 @@ function workspace(email: string, spaces:Space[], current:Space) {
     view = el('div', 'view'),
     badge = el('span', 'connection', current.name),
     branch = el('span', 'branch', '⑂ Git'),
-    account = button(email, changePassword, 'account');
-  account.title = 'Change password';
-  account.setAttribute('aria-label', 'Change password for ' + email);
+    account = button('Settings', openSettings, 'invite');
+  account.title = 'Settings for ' + email;
   const grow = el('span', 'grow');
   top.append(
     brand(),
@@ -150,7 +150,6 @@ function workspace(email: string, spaces:Space[], current:Space) {
     grow,
     button('⌕  Commands', palette, 'command'),
     themeControl(),
-    ...(isAdmin ? [button('Admin', openAdmin, 'invite')] : []),
     account,
   );
   foot.append(branch, badge, el('span', 'grow'), el('span', '', 'Markdown'));
@@ -378,10 +377,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
     const list = el('div', 'palette');
     d.append(input, list);
     const items: [string, () => unknown][] = [
-      ['Change password', changePassword],
+      ['Settings', openSettings],
+      ['Change password', openSettings],
       ['Create Markdown file', newFile],
       ['Rename current file', renameFile],
-      ...(isAdmin ? [['Workspace admin', openAdmin] as [string, () => unknown]] : []),
+      ...(isAdmin ? [['Workspace admin', () => location.assign(settingsUrl('workspace'))] as [string, () => unknown]] : []),
       ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
       ['Toggle split panes', () => session?.setSplit()],
       ['Copy selection as Markdown', () => session?.copy()],
@@ -478,18 +478,22 @@ async function start() {
   const {workspaces:spaces}=await api<{workspaces:Space[]}>('workspaces');
   const requested=new URLSearchParams(location.search).get('workspace');
   const current=spaces.find(s=>s.id===(requested || 'default'));
+  if (location.pathname === '/admin') {
+    location.replace(settingsUrl(current?.role === 'Admin' ? 'workspace' : 'account'));
+    return;
+  }
+  if (location.pathname === '/settings' && (current || !spaces.length)) {
+    app.replaceChildren(settingsPage(user.email, current?.role === 'Admin', user.isAdmin,
+      current ? workspacePicker(spaces, current) : undefined));
+    return;
+  }
   if(!current){
-    if(spaces.length && !requested){ location.replace(location.pathname+'?workspace='+encodeURIComponent(spaces[0].id)); return; }
+    if(spaces.length && !requested){ const url = new URL(location.href); url.searchParams.set('workspace', spaces[0].id); location.replace(url); return; }
     const area=el('section','admin-panel');
     area.append(el('h1','','No access to this workspace'));
     for(const space of spaces)area.append(button(space.name,()=>location.assign('/?workspace='+encodeURIComponent(space.id))));
-    area.append(button('Sign out',async()=>{await api('logout',{}); login();}));
+    area.append(button('Account settings', () => location.assign('/settings')), button('Sign out',async()=>{await api('logout',{}); login();}));
     app.replaceChildren(area);
-    return;
-  }
-  if (location.pathname === '/admin') {
-    if (current.role==='Admin') app.replaceChildren(adminPage(user.email,user.isAdmin,workspacePicker(spaces,current)));
-    else location.replace('/' + location.search);
     return;
   }
   await loadRust();

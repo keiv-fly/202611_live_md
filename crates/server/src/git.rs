@@ -2,6 +2,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::{Component, Path, PathBuf},
     process::{Command, Output},
 };
@@ -29,9 +31,9 @@ struct RemoteTarget {
     tracking: String,
 }
 impl Git<'_> {
-    fn run(&self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("git")
-            .current_dir(self.repo)
+    fn command(&self) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.current_dir(self.repo)
             .env("GIT_INDEX_FILE", &self.index)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -43,11 +45,69 @@ impl Git<'_> {
                 "core.fsmonitor=false",
                 "-c",
                 "diff.external=",
+            ]);
+        cmd
+    }
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        checked(
+            self.command()
+                .args(args)
+                .output()
+                .map_err(|e| e.to_string())?,
+        )
+    }
+    fn transfer(&self, remote: &str, args: &[&str]) -> Result<String, String> {
+        let common = self.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let file = credential_file(Path::new(common.trim_end()), remote);
+        let record = match fs::read_to_string(&file) {
+            Ok(record) => record,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.run(args),
+            Err(e) => return Err(e.to_string()),
+        };
+        let (token, destination) = record
+            .trim_end()
+            .strip_prefix("https://x-access-token:")
+            .and_then(|record| record.split_once('@'))
+            .filter(|(token, _)| !token.is_empty())
+            .ok_or("Invalid saved Git credential. Replace the token in Admin.")?;
+        let expected = format!("https://{destination}");
+        let mut lookup = vec!["remote", "get-url", "--all"];
+        if args.first() == Some(&"push") {
+            lookup.push("--push");
+        }
+        lookup.extend(["--", remote]);
+        if self.run(&lookup)?.trim_end() != expected {
+            return Err(
+                "The remote URL differs from the repository configured for this token.".into(),
+            );
+        }
+        let out = self
+            .command()
+            .env("GIT_TRACE_CURL", "0")
+            .env("GIT_CURL_VERBOSE", "0")
+            .env("GIT_TRACE_REDACT", "1")
+            .env("GIT_ALLOW_PROTOCOL", "https")
+            .env("LIVE_MD_CREDENTIAL_FILE", file)
+            .args([
+                "-c",
+                "submodule.recurse=false",
+                "-c",
+                "fetch.recurseSubmodules=false",
+                "-c",
+                "credential.helper=",
+                "-c",
+                CREDENTIAL_HELPER,
+                "-c",
+                "credential.useHttpPath=true",
+                "-c",
+                "http.followRedirects=false",
             ])
             .args(args)
             .output()
             .map_err(|e| e.to_string())?;
         checked(out)
+            .map(|text| text.replace(token, "[redacted]"))
+            .map_err(|text| text.replace(token, "[redacted]"))
     }
     fn remote_target(&self, requested: Option<&str>, status: bool) -> Result<RemoteTarget, String> {
         let remotes: Vec<String> = self.run(&["remote"])?.lines().map(str::to_owned).collect();
@@ -98,6 +158,40 @@ impl Git<'_> {
             .map(str::to_owned)
             .collect())
     }
+}
+
+// Only answer lookups. A rejected or concurrent request must not erase a rotated token.
+const CREDENTIAL_HELPER: &str = r#"credential.helper=!f() { if test "$1" = get; then git credential-store --file "$LIVE_MD_CREDENTIAL_FILE" get; fi; }; f"#;
+
+pub fn credential_file(common_dir: &Path, remote: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    common_dir.join(format!(
+        "live-md-credential-{:x}",
+        Sha256::digest(remote.as_bytes())
+    ))
+}
+
+pub fn remove_credential(file: &Path) -> std::io::Result<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub fn save_credential(file: &Path, path: &str, token: &str) -> std::io::Result<()> {
+    let tmp = file.with_extension(uuid::Uuid::new_v4().to_string());
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = writeln!(output, "https://x-access-token:{token}@github.com/{path}")
+        .and_then(|_| output.sync_all())
+        .and_then(|_| fs::rename(&tmp, file));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 fn checked(out: Output) -> Result<String, String> {
@@ -324,13 +418,16 @@ pub fn execute(
         "history" => git.run(&["log", "-100", "--format=%H %as %an %s", "--name-only"])?,
         "push" => {
             let target = git.remote_target(req.remote.as_deref(), false)?;
-            git.run(&[
-                "push",
-                "--set-upstream",
-                "--",
+            git.transfer(
                 &target.remote,
-                &format!("HEAD:{}", target.source),
-            ])?
+                &[
+                    "push",
+                    "--set-upstream",
+                    "--",
+                    &target.remote,
+                    &format!("HEAD:{}", target.source),
+                ],
+            )?
         }
         "pull" => {
             if merging {
@@ -340,7 +437,10 @@ pub fn execute(
                 return Err("Commit or unstage your snapshot before pulling".into());
             }
             let target = git.remote_target(req.remote.as_deref(), false)?;
-            git.run(&["fetch", "--", &target.remote, &target.source])?;
+            git.transfer(
+                &target.remote,
+                &["fetch", "--", &target.remote, &target.source],
+            )?;
             write(&owner_file, user_email)?;
             let name = format!("user.name={user_email}");
             let email = format!("user.email={user_email}");
@@ -461,6 +561,64 @@ fn merge_independent_threads(git: &Git<'_>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credential_lookup_matches_repository_and_survives_rejection() {
+        use std::{os::unix::fs::PermissionsExt, process::Stdio};
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let file = credential_file(&dir, "origin");
+        let lookup = |action: &str, url: &str| {
+            let mut child = Command::new("git")
+                .current_dir(&dir)
+                .env("HOME", &dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("LIVE_MD_CREDENTIAL_FILE", &file)
+                .args([
+                    "-c",
+                    "credential.helper=",
+                    "-c",
+                    CREDENTIAL_HELPER,
+                    "-c",
+                    "credential.useHttpPath=true",
+                    "credential",
+                    action,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url={url}\n").unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let url = "https://github.com/team/notes.git";
+        save_credential(&file, "team/notes.git", "github_pat_example").unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let result = lookup("fill", url);
+        assert!(result.status.success());
+        assert!(String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("password=github_pat_example"));
+        assert!(!lookup("fill", "https://github.com/team/other.git")
+            .status
+            .success());
+        assert!(!lookup("fill", "https://example.org/team/notes.git")
+            .status
+            .success());
+        save_credential(&file, "team/notes.git", "github_pat_rotated").unwrap();
+        assert!(lookup("reject", url).status.success());
+        assert!(String::from_utf8(lookup("fill", url).stdout)
+            .unwrap()
+            .contains("password=github_pat_rotated"));
+        remove_credential(&file).unwrap();
+        assert!(!lookup("fill", url).status.success());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn push_pull_and_resolve_diverged_history() {
         let tmp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

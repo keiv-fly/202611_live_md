@@ -781,3 +781,8 @@ dialog .primary {
 }
 .tree-folder > summary { padding: 5px 8px; cursor: pointer; overflow-wrap: anywhere; }
 .tree-children { padding-left: 12px; border-left: 1px solid var(--line); }
+
+.settings-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 24px; border-bottom: 1px solid var(--line); }
+.settings-nav a { padding: 8px 0; color: var(--muted); text-decoration: none; }
+.settings-nav a[aria-current="page"] { color: var(--ink); border-bottom: 2px solid var(--green); }
+.settings-workspace { display: grid; gap: 5px; margin: 12px 0 18px; }
