@@ -103,9 +103,19 @@ function changePassword() {
   const d = dialog('Change password');
   d.append(passwordForm(false, () => { d.close(); report('Password changed.'); }));
 }
-function workspace(email: string, isAdmin: boolean) {
+type Space = {id:string; name:string; role:'Admin'|'Contributor'};
+function workspacePicker(spaces: Space[], current: Space) {
+  const picker = el('select','workspace-picker');
+  picker.setAttribute('aria-label','Workspace');
+  for (const space of spaces) picker.append(new Option(space.name,space.id));
+  picker.value=current.id;
+  picker.onchange=()=>location.assign(location.pathname+'?workspace='+encodeURIComponent(picker.value));
+  return picker;
+}
+function workspace(email: string, spaces:Space[], current:Space) {
+  const isAdmin=current.role==='Admin';
   const key =
-    'folio/layout/' + email + '/' + (new URLSearchParams(location.search).get('branch') || '');
+    'folio/layout/' + email + '/' + (current.id==='default'?'':current.id+'/') + (new URLSearchParams(location.search).get('branch') || '');
   let stored: { tabs?: Tab[]; active?: number } = {};
   try {
     stored = JSON.parse(localStorage.getItem(key) || '{}');
@@ -114,7 +124,7 @@ function workspace(email: string, isAdmin: boolean) {
     (t) => typeof t.path === 'string' && modes.includes(t.layout?.mode),
   );
   let active = stored.active ?? -1,
-    files: string[] = [],
+    files: string[] = [], folders:string[] = [],
     session: Session | undefined,
     panel: Panel | null = 'Explorer',
     generation = 0;
@@ -136,7 +146,7 @@ function workspace(email: string, isAdmin: boolean) {
   top.append(
     brand(),
     el('span', 'topline'),
-    el('span', 'workspace-label', 'Workspace'),
+    workspacePicker(spaces,current),
     grow,
     button('⌕  Commands', palette, 'command'),
     themeControl(),
@@ -175,10 +185,20 @@ function workspace(email: string, isAdmin: boolean) {
     branch.textContent = '⑂ ' + name;
   };
   async function refreshFiles() {
-    files = (await api<{ files: string[] }>('files')).files.filter((p) => /\.md$/i.test(p));
+    const tree=await api<{files:string[];folders:string[]}>('files');
+    files=tree.files; folders=tree.folders;
   }
-  async function newFile() {
-    const path = await ask('New Markdown file', 'File path', 'untitled.md');
+  const expanded=new Set<string>();
+  async function newFolder(parent='') {
+    const path=await ask('New folder','Folder path',parent ? parent+'/' : '');
+    if (!path) return;
+    await api('folders',{path});
+    for(let dir=path;dir;dir=dir.split('/').slice(0,-1).join('/'))expanded.add(dir);
+    await refreshFiles();
+    await setPanel('Explorer');
+  }
+  async function newFile(parent='') {
+    const path = await ask('New Markdown file', 'File path', (parent ? parent+'/' : '')+'untitled.md');
     if (!path) return;
     const name = /\.md$/i.test(path) ? path : path + '.md';
     await api('files', {
@@ -204,6 +224,7 @@ function workspace(email: string, isAdmin: boolean) {
     }
   }
   function openFile(path: string, mode?: Mode, line?: number) {
+    for(let dir=path.split('/').slice(0,-1).join('/');dir;dir=dir.split('/').slice(0,-1).join('/'))expanded.add(dir);
     let i = tabs.findIndex((t) => t.path === path && (!mode || t.layout.mode === mode));
     if (i < 0) {
       tabs.push({ path, layout: { mode: mode || 'Source', split: false, classes: ['stage'] } });
@@ -286,20 +307,29 @@ function workspace(email: string, isAdmin: boolean) {
     head.append(el('h2', '', p));
     side.replaceChildren(head, box);
     if (p === 'Explorer') {
-      head.append(button('＋', newFile, 'smallbtn'));
+      head.append(button('File +', newFile, 'smallbtn'),button('Folder +',newFolder,'smallbtn'));
       const header = el('div', 'sectionlabel', 'Workspace files');
       box.append(header);
-      for (const path of files) {
-        const item = button(
-          path,
-          () => openFile(path),
-          'file ' + (session?.path === path ? 'current' : ''),
-        );
-        item.prepend(el('span', 'md-icon', 'M↓'));
-        item.title = path;
-        box.append(item);
+      const parents=new Map<string,HTMLElement>([['',box]]);
+      for(const path of folders){
+        const parts=path.split('/'), name=parts.pop()!;
+        const details=el('details','tree-folder'),summary=el('summary','',name);
+        details.open=expanded.has(path);
+        details.ontoggle=()=>{ if(details.open)expanded.add(path);else expanded.delete(path); };
+        const children=el('div','tree-children');
+        children.append(button('File +',()=>newFile(path),'smallbtn'), button('Folder +',()=>newFolder(path),'smallbtn'));
+        details.append(summary,children);
+        parents.get(parts.join('/'))?.append(details);
+        parents.set(path,children);
       }
-      if (!files.length) box.append(el('p', 'empty', 'Create your first Markdown file.'));
+      for(const path of files){
+        const parts=path.split('/'), name=parts.pop()!;
+        const item=button(name,()=>openFile(path),'file '+(session?.path===path?'current':''));
+        item.prepend(el('span','md-icon','M↓'));
+        item.title=path;
+        parents.get(parts.join('/'))?.append(item);
+      }
+      if(!files.length && !folders.length)box.append(el('p','empty','Create a file or folder.'));
     } else if (p === 'Search') {
       const input = el('input');
       input.type = 'search';
@@ -445,13 +475,25 @@ async function start() {
     app.replaceChildren(frame);
     return;
   }
+  const {workspaces:spaces}=await api<{workspaces:Space[]}>('workspaces');
+  const requested=new URLSearchParams(location.search).get('workspace');
+  const current=spaces.find(s=>s.id===(requested || 'default'));
+  if(!current){
+    if(spaces.length && !requested){ location.replace(location.pathname+'?workspace='+encodeURIComponent(spaces[0].id)); return; }
+    const area=el('section','admin-panel');
+    area.append(el('h1','','No access to this workspace'));
+    for(const space of spaces)area.append(button(space.name,()=>location.assign('/?workspace='+encodeURIComponent(space.id))));
+    area.append(button('Sign out',async()=>{await api('logout',{}); login();}));
+    app.replaceChildren(area);
+    return;
+  }
   if (location.pathname === '/admin') {
-    if (user.isAdmin) app.replaceChildren(adminPage(user.email));
+    if (current.role==='Admin') app.replaceChildren(adminPage(user.email,user.isAdmin,workspacePicker(spaces,current)));
     else location.replace('/' + location.search);
     return;
   }
   await loadRust();
-  workspace(user.email, user.isAdmin);
+  workspace(user.email, spaces,current);
 }
 void start().catch((e) => {
   app.replaceChildren(

@@ -4,6 +4,7 @@ mod branches;
 mod git;
 mod live;
 mod passwords;
+mod spaces;
 mod workspace;
 
 use axum::{
@@ -56,6 +57,8 @@ type Api = Result<Json<Value>>;
 type App = Arc<Service>;
 
 struct Service {
+    space: String,
+    spaces: Mutex<HashMap<String, App>>,
     admin: Arc<admin::Admin>,
     identity_db: Arc<Mutex<Connection>>,
     default_branch: String,
@@ -157,11 +160,12 @@ async fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&data)?;
     let data = data.canonicalize()?;
     let repo = data.join("repo");
-    workspace::init_repo(&repo)?;
+    workspace::init_repo(&repo, env::var("LIVE_MD_REMOTE").ok().as_deref())?;
     let db = Connection::open(data.join("workspace.sqlite"))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
     let identity_db = Connection::open(data.join("identity.sqlite"))?;
     auth::init(&identity_db, &owner)?;
+    spaces::init(&identity_db, &owner)?;
     let branch = std::process::Command::new("git")
         .current_dir(&repo)
         .args(["branch", "--show-current"])
@@ -169,6 +173,8 @@ async fn main() -> anyhow::Result<()> {
     let default_branch = String::from_utf8(branch.stdout)?.trim().to_owned();
     workspace::init(&db, &repo).map_err(|e| anyhow::anyhow!(e.1))?;
     let app = Arc::new(Service {
+        space: spaces::DEFAULT.into(),
+        spaces: Mutex::default(),
         admin: Arc::new(admin::Admin::new(owner)),
         identity_db: Arc::new(Mutex::new(identity_db)),
         default_branch,
@@ -191,6 +197,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/admin/members/remove", post(admin::remove_member))
         .route("/admin/invitations/revoke", post(admin::revoke))
+        .route("/folders", post(workspace::folder))
         .route("/files", get(workspace::files).post(workspace::create))
         .route("/file", get(workspace::read).put(workspace::update))
         .route("/rename", post(workspace::rename))
@@ -198,6 +205,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/search", get(workspace::search))
         .route("/live", get(live::upgrade))
         .route("/git", post(workspace::git))
+        .route_layer(middleware::from_fn_with_state(app.clone(), spaces::scope))
+        .route("/workspaces", get(spaces::list).post(spaces::create))
         .route_layer(middleware::from_fn_with_state(
             app.clone(),
             passwords::require_setup,

@@ -1,16 +1,24 @@
-import { api, button, el } from './dom';
+import { api, ask, button, el } from './dom';
 
 type Directory = {
   members: string[];
-  invitations: { email: string; expires: number }[];
+  roles: Record<string,string>;
+  invitations: { email: string; expires: number; role:string }[];
 };
 
-export function adminPage(owner: string) {
+export function adminPage(owner: string, globalAdmin:boolean, picker:HTMLSelectElement) {
   document.title = 'Workspace admin · Folio';
   const panel = el('section', 'admin-panel');
   const back = el('a', 'quiet', '← Workspace');
   back.href = '/' + location.search;
-  panel.append(back, el('h1', '', 'Workspace admin'));
+  panel.append(back, el('h1', '', 'Workspace admin'),picker);
+  if(globalAdmin)panel.append(button('New workspace',async()=>{
+    const name=await ask('New workspace','Workspace name');
+    if(!name)return;
+    const {id}=await api<{id:string}>('workspaces',{name});
+    location.assign('/admin?workspace='+encodeURIComponent(id));
+  },'admin-action'));
+  if(!globalAdmin){panel.append(remoteSettings());return panel;}
   panel.setAttribute('aria-label', 'Workspace admin');
   const form = el('form', 'admin-invite');
   const label = el('label', '', 'Member email');
@@ -21,9 +29,12 @@ export function adminPage(owner: string) {
   label.append(email);
   const send = el('button', 'primary', 'Send invitation');
   send.type = 'submit';
-  const add = el('button', 'primary', 'Add member');
+  const add = el('button', 'primary', 'Assign role');
   add.type = 'submit';
-  form.append(label, add, send);
+  const role=el('select'), roleLabel=el('label','','Workspace role');
+  for(const value of ['Contributor','Admin'])role.append(new Option(value,value));
+  roleLabel.append(role);
+  form.append(label,roleLabel,add,send);
   const hint = el('p', 'login-note', 'Added members can request a sign-in code. Send an invitation to email them a sign-in link.');
   const feedback = el('p', 'admin-feedback');
   feedback.setAttribute('role', 'status');
@@ -48,14 +59,15 @@ export function adminPage(owner: string) {
     return item;
   }
   async function refresh() {
-    const { members, invitations } = await api<Directory>('admin/users');
+    const { members, invitations, roles } = await api<Directory>('admin/users');
     directory.replaceChildren();
     const team = section('Members', members.length);
     for (const address of members) {
       const isOwner = address === owner;
-      team.append(row(address, isOwner ? 'Workspace owner' : 'Member', isOwner ? [] : [
+      team.append(row(address, isOwner ? 'Global admin · Admin' : roles[address], isOwner ? [] : [
+        button(roles[address]==='Admin'?'Make Contributor':'Make Admin',()=>mutate('admin/members/add', address, 'Role updated.',false,roles[address]==='Admin'?'Contributor':'Admin'),'admin-action'),
         button('Remove', () => {
-          if (confirm('Remove ' + address + ' from this workspace and sign them out?'))
+          if (confirm('Remove ' + address + ' from this workspace?'))
             return mutate('admin/members/remove', address, 'Access removed for ' + address + '.');
         }, 'admin-action danger'),
       ]));
@@ -66,7 +78,7 @@ export function adminPage(owner: string) {
       const expired = invite.expires * 1000 <= Date.now();
       const date = new Date(invite.expires * 1000).toLocaleDateString(undefined, {dateStyle: 'medium'});
       pending.append(row(invite.email, (expired ? 'Expired ' : 'Expires ') + date, [
-        button('Resend', () => mutate('invite', invite.email, 'Invitation resent to ' + invite.email + '.'), 'admin-action'),
+        button('Resend', () => mutate('invite', invite.email, 'Invitation resent to ' + invite.email + '.',false,invite.role), 'admin-action'),
         button('Revoke', () => {
           if (confirm('Revoke the invitation for ' + invite.email + '?'))
             return mutate('admin/invitations/revoke', invite.email, 'Invitation revoked.');
@@ -91,12 +103,12 @@ export function adminPage(owner: string) {
       setBusy(false);
     }
   }
-  async function mutate(endpoint: string, address: string, success: string, clear = false) {
+  async function mutate(endpoint: string, address: string, success: string, clear = false, assignedRole=role.value) {
     if (busy) return;
     setBusy(true);
     feedback.textContent = endpoint === 'invite' ? 'Sending invitation…' : 'Updating access…';
     try {
-      await api(endpoint, { email: address });
+      await api(endpoint, { email: address, role:assignedRole });
       feedback.textContent = success;
       if (clear) email.value = '';
     } catch (error) {
@@ -134,23 +146,23 @@ function remoteSettings() {
   url.type = 'url';
   url.placeholder = 'https://github.com/team/notes.git';
   urlLabel.append(url);
-  const submit = el('button', 'primary', 'Add remote');
+  const submit = el('button', 'primary', 'Save remote');
   const feedback = el('p', 'admin-feedback');
   feedback.setAttribute('role', 'status');
   form.append(nameLabel, urlLabel, submit, feedback);
   section.append(el('h2', '', 'Source control remotes'), list, form,
-    el('p', 'login-note', 'Use the repository for your workspace documents. Pushes and private repositories require Git credentials on the server.'));
+    el('p', 'login-note', 'Enter an existing remote name to change its URL, or a new name to add one. Pushes and private repositories require Git credentials on the server.'));
   async function refresh() {
     const {remotes} = await api<{remotes:string[]}>('admin/remotes');
     list.textContent = remotes.length ? 'Configured remotes: ' + remotes.join(', ') : 'No remotes configured.';
-    if (remotes.includes(name.value)) name.value = '';
+    if (remotes.length && !remotes.includes(name.value)) name.value = remotes[0];
   }
   form.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;
     try {
       await api('admin/remotes', {name:name.value, url:url.value});
-      feedback.textContent = 'Remote added. Select it in Source Control to pull or push.';
+      feedback.textContent = 'Remote saved. Select it in Source Control to pull or push.';
       url.value = '';
       await refresh();
     } catch (error) { feedback.textContent = String(error); }

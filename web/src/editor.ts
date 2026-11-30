@@ -80,7 +80,7 @@ export class Session {
       'live',
       this.doc,
       {
-        params: { path, branch: new URLSearchParams(location.search).get('branch') || '' },
+        params: { path, workspace:new URLSearchParams(location.search).get('workspace') || 'default', branch: new URLSearchParams(location.search).get('branch') || '' },
         connect: false,
         disableBc: true,
       },

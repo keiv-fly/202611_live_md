@@ -71,13 +71,13 @@ async function login(email) {
   assert.equal(res.status, 200);
   return res.headers.get('set-cookie').split(';')[0];
 }
-async function connect(cookie, email, branch = '') {
+async function connect(cookie, email, branch = '', workspace='default') {
   const doc = new Y.Doc();
   class AuthenticatedSocket extends WebSocket {
     constructor(url) { super(url, { headers: { cookie, origin } }); }
   }
   const provider = new WebsocketProvider(origin.replace('http:', 'ws:') + '/api', 'live', doc, {
-    WebSocketPolyfill: AuthenticatedSocket, params: {path:'Smoke.md', branch}, disableBc:true
+    WebSocketPolyfill: AuthenticatedSocket, params: {path:'Smoke.md', branch,workspace}, disableBc:true
   });
   const client = { doc, provider, text: doc.getText('markdown') };
   clients.add(client);
@@ -101,7 +101,7 @@ try {
   assert.equal((await request('admin/users', '')).status, 401);
   assert.equal((await request('admin/members/remove', aCookie, {email:owner})).status, 409);
   assert.equal((await request('invite', aCookie, {email:owner})).status, 409);
-  assert.deepEqual(await directory(), { members:[owner], invitations:[] });
+  assert.deepEqual(await directory(), { members:[owner], roles:{[owner]:"Admin"}, invitations:[] });
   const direct = 'added@example.test';
   assert.equal((await request('admin/members/add',aCookie,{email:direct})).status,200);
   assert.ok((await directory()).members.includes(direct));
@@ -140,7 +140,7 @@ try {
   assert.equal((await request('me',oldLogin.headers.get('set-cookie').split(';')[0])).status,401);
   assert.equal((await passwordLogin(firstPassword)).status,401);
   assert.equal((await passwordLogin(newPassword)).status,200);
-  assert.deepEqual(await directory(), {members:[owner, guest], invitations:[]});
+  assert.deepEqual(await directory(), {members:[owner, guest], roles:{[owner]:"Admin",[guest]:"Contributor"}, invitations:[]});
   for (const endpoint of ['admin/users', 'invite', 'admin/members/remove', 'admin/invitations/revoke']) {
     assert.equal((await request(endpoint, bCookie, endpoint === 'admin/users' ? undefined : {email:owner})).status, 403);
   }
@@ -166,10 +166,45 @@ try {
   await until(async () => (await (await request('search?branch=review&q=isolated',aCookie)).json()).results.length > 0, 'branch search');
   assert.deepEqual((await (await request('search?q=isolated',aCookie)).json()).results, []);
   assert.equal(a.text.toString(), expected);
+  const defaultStatus=await (await request('git',bCookie,{action:'status'})).json();
+  assert.ok(defaultStatus.staged.includes('Smoke.md'),'collaborative edits automatically staged for their author');
+  assert.equal((await request('workspaces',bCookie,{name:'Forbidden'})).status,403);
+  const created=await request('workspaces',aCookie,{name:'Research'});
+  assert.equal(created.status,200);
+  const {id}=await created.json();
+  const scoped=(path,cookie,body)=>request(path+(path.includes('?')?'&':'?')+'workspace='+id,cookie,body);
+  assert.equal((await scoped('branches',bCookie)).status,403);
+  assert.equal((await scoped('files',bCookie)).status,403);
+  assert.equal((await scoped('admin/members/add',aCookie,{email:guest,role:'Admin'})).status,200);
+  assert.equal((await scoped('admin/members/add',bCookie,{email:direct,role:'Admin'})).status,403);
+  assert.equal((await scoped('file?path=Smoke.md',bCookie)).status,404);
+  assert.equal((await scoped('admin/remotes',bCookie,remote)).status,200);
+  const newURL='https://github.com/example/research.git';
+  assert.equal((await scoped('admin/remotes',bCookie,{...remote,url:newURL})).status,200);
+  assert.equal(execFileSync('git',['remote','get-url','origin'],{cwd:join(data,'workspaces',id,'repo'),encoding:'utf8'}).trim(),newURL);
+  assert.equal((await request('admin/remotes',bCookie,remote)).status,403);
+  assert.equal((await scoped('folders',bCookie,{path:'Research/Drafts'})).status,200);
+  assert.equal((await scoped('folders',bCookie,{path:'../outside'})).status,400);
+  assert.equal((await scoped('files',bCookie,{path:'Research/Drafts/Notes.md',text:'notes'})).status,200);
+  assert.deepEqual((await (await scoped('files',bCookie)).json()).folders,['Research','Research/Drafts']);
+  const beforeCommit=await (await scoped('git',bCookie,{action:'status'})).json();
+  assert.deepEqual(beforeCommit.staged,['Research/Drafts/.gitkeep','Research/Drafts/Notes.md']);
+  assert.equal((await scoped('git',bCookie,{action:'commit',message:'Create research folder'})).status,200);
+  assert.equal((await scoped('files',bCookie,{path:'Smoke.md',text:'workspace two'})).status,200);
+  const scopedEditor=await connect(bCookie,guest,'',id);
+  assert.equal(scopedEditor.text.toString(),'workspace two');
+  assert.equal((await scoped('admin/members/add',aCookie,{email:guest,role:'Contributor'})).status,200);
+  assert.equal((await scoped('admin/remotes',bCookie,remote)).status,403);
+  assert.equal((await scoped('admin/members/remove',aCookie,{email:guest})).status,200);
+  scopedEditor.text.insert(0,'revoked');
+  await until(()=>!scopedEditor.provider.synced,'workspace revocation');
+  assert.equal((await scoped('files',bCookie)).status,403);
+  assert.equal((await request('files',bCookie)).status,200);
+  assert.equal((await (await scoped('file?path=Smoke.md',aCookie)).json()).text,'workspace two');
   const secondSession = await login(guest);
   assert.equal((await request('logout',secondSession,{})).status,200);
   assert.equal((await request('admin/members/remove',aCookie,{email:guest})).status,200);
-  assert.deepEqual(await directory(), {members:[owner], invitations:[]});
+  assert.deepEqual(await directory(), {members:[owner], roles:{[owner]:"Admin"}, invitations:[]});
   b.text.insert(0, 'revoked edit ');
   await until(() => !b.provider.synced, 'revoked websocket disconnect');
   assert.equal((await request('file?path=Smoke.md',bCookie)).status,401);
@@ -177,6 +212,7 @@ try {
   const position = Y.createRelativePositionFromTypeIndex(a.text, 6);
   await stop();
   await start();
+  assert.deepEqual((await (await scoped('files',aCookie)).json()).folders,['Research','Research/Drafts']);
   const reopened = await connect(aCookie, owner);
   assert.equal(reopened.text.toString(), expected);
   assert.equal(Y.createAbsolutePositionFromRelativePosition(position, reopened.doc)?.index, 6);

@@ -15,7 +15,7 @@ impl Admin {
             changes: Mutex::new(()),
         }
     }
-    fn authorize(&self, user: &User) -> Result<()> {
+    pub fn authorize(&self, user: &User) -> Result<()> {
         if user.email != self.owner {
             return Err(Error(
                 StatusCode::FORBIDDEN,
@@ -26,58 +26,71 @@ impl Admin {
     }
 }
 
-pub async fn users(State(app): State<App>, Extension(user): Extension<User>) -> Api {
+pub async fn users(Extension(app): Extension<App>, Extension(user): Extension<User>) -> Api {
     app.admin.authorize(&user)?;
     let db = app.identity_db.lock().unwrap();
-    let mut query = db.prepare("SELECT email FROM members ORDER BY email != ?1, email")?;
-    let members = query
-        .query_map([&app.admin.owner], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut query = db.prepare("SELECT email, expires FROM invites WHERE email NOT IN (SELECT email FROM members) ORDER BY email")?;
-    let invitations = query
-        .query_map([], |r| {
-            let email: String = r.get(0)?;
-            let expires: i64 = r.get(1)?;
-            Ok(json!({"email":email, "expires":expires}))
+    let mut query = db.prepare("SELECT email,role FROM members JOIN roles USING(email) WHERE space=? ORDER BY email != ?2,email")?;
+    let roles = query
+        .query_map(rusqlite::params![app.space, app.admin.owner], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(json!({"members":members, "invitations":invitations})))
+    let members: Vec<_> = roles.iter().map(|(email, _)| email).collect();
+    let mut query =
+        db.prepare("SELECT email, expires, role FROM space_invites WHERE space=? ORDER BY email")?;
+    let invitations = query
+        .query_map([&app.space], |r| {
+            let email: String = r.get(0)?;
+            let expires: i64 = r.get(1)?;
+            Ok(json!({"email":email, "expires":expires,"role":r.get::<_,String>(2)?}))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Json(
+        json!({"members":members, "invitations":invitations,"roles":roles.iter().cloned().collect::<HashMap<_,_>>()}),
+    ))
 }
 
-fn is_member(db: &Connection, email: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM members WHERE email=?)",
-        [email],
-        |r| r.get(0),
-    )
+#[derive(serde::Deserialize)]
+pub struct Assignment {
+    email: String,
+    role: Option<String>,
 }
-
+impl Assignment {
+    fn role(&self) -> Result<&str> {
+        match self.role.as_deref().unwrap_or("Contributor") {
+            r @ ("Admin" | "Contributor") => Ok(r),
+            _ => Err(Error::bad("Choose Admin or Contributor")),
+        }
+    }
+}
 pub async fn invite(
-    State(app): State<App>,
+    Extension(app): Extension<App>,
     Extension(user): Extension<User>,
-    Json(req): Json<Address>,
+    Json(req): Json<Assignment>,
 ) -> Api {
     app.admin.authorize(&user)?;
     let email = auth::normalize(&req.email)?;
+    let role = req.role()?.to_owned();
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
-        if is_member(&app.identity_db.lock().unwrap(), &email)? {
+        if spaces::role(&app.identity_db.lock().unwrap(), &app.space, &email)?.is_some() {
             return Err(Error::conflict("This person is already a member"));
         }
         let token = Uuid::new_v4().simple().to_string();
         app.mail.deliver(&email, "Invitation to Live Markdown",
-            &format!("Open {}/#invite={token} to join as {email}. This invitation expires in seven days.", app.origin))?;
+            &format!("Open {}/?workspace={}#invite={token} to join as {email}. This invitation expires in seven days.", app.origin,app.space))?;
         let mut db = app.identity_db.lock().unwrap();
-        // A pending invite can be accepted while a replacement email is in transit.
-        if !is_member(&db, &email)? {
-            auth::save_invitation(&mut db, &email, &token, 7 * 86400)?;
+        let tx=db.transaction()?;
+        if spaces::role(&tx,&app.space,&email)?.is_none() {
+            auth::write_invitation(&tx,&app.space,&email,&role,&token,7*86400)?;
         }
+        tx.commit()?;
         Ok(Json(json!({"ok":true})))
     }).await
 }
 
 pub async fn remove_member(
-    State(app): State<App>,
+    Extension(app): Extension<App>,
     Extension(user): Extension<User>,
     Json(req): Json<Address>,
 ) -> Api {
@@ -90,7 +103,7 @@ pub async fn remove_member(
 }
 
 pub async fn revoke(
-    State(app): State<App>,
+    Extension(app): Extension<App>,
     Extension(user): Extension<User>,
     Json(req): Json<Address>,
 ) -> Api {
@@ -103,21 +116,31 @@ async fn remove(app: App, email: String, member: bool) -> Api {
         let _guard = app.admin.changes.lock().unwrap();
         let mut db = app.identity_db.lock().unwrap();
         let tx = db.transaction()?;
-        if member {
-            if tx.execute("DELETE FROM members WHERE email=?", [&email])? == 0 {
-                return Err(Error::conflict("This person is no longer a member"));
+        let table = if member { "roles" } else { "space_invites" };
+        if tx.execute(
+            &format!("DELETE FROM {table} WHERE space=? AND email=?"),
+            rusqlite::params![app.space, email],
+        )? == 0
+        {
+            return Err(Error::conflict("Workspace access has already changed"));
+        }
+        let remaining: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roles WHERE email=?)",
+            [&email],
+            |r| r.get(0),
+        )?;
+        if member && !remaining {
+            for table in [
+                "members",
+                "sessions",
+                "passwords",
+                "codes",
+                "invites",
+                "invitation_tokens",
+            ] {
+                tx.execute(&format!("DELETE FROM {table} WHERE email=?"), [&email])?;
             }
-            tx.execute("DELETE FROM passwords WHERE email=?", [&email])?;
-            tx.execute("DELETE FROM sessions WHERE email=?", [&email])?;
-        } else if is_member(&tx, &email)? {
-            return Err(Error::conflict("This person is already a member"));
         }
-        let removed = tx.execute("DELETE FROM invites WHERE email=?", [&email])?;
-        if !member && removed == 0 {
-            return Err(Error::conflict("This invitation no longer exists"));
-        }
-        tx.execute("DELETE FROM invitation_tokens WHERE email=?", [&email])?;
-        tx.execute("DELETE FROM codes WHERE email=?", [&email])?;
         tx.commit()?;
         Ok(Json(json!({"ok":true})))
     })
@@ -125,21 +148,31 @@ async fn remove(app: App, email: String, member: bool) -> Api {
 }
 
 pub async fn add_member(
-    State(app): State<App>,
+    Extension(app): Extension<App>,
     Extension(user): Extension<User>,
-    Json(req): Json<Address>,
+    Json(req): Json<Assignment>,
 ) -> Api {
     app.admin.authorize(&user)?;
     let email = auth::normalize(&req.email)?;
+    let role = req.role()?.to_owned();
+    if email == app.admin.owner {
+        return Err(Error::conflict(
+            "Global admin retains workspace administration",
+        ));
+    }
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
         let mut db = app.identity_db.lock().unwrap();
         let tx = db.transaction()?;
-        if tx.execute("INSERT OR IGNORE INTO members(email) VALUES(?)", [&email])? == 0 {
-            return Err(Error::conflict("This person is already a member"));
-        }
-        tx.execute("DELETE FROM invites WHERE email=?", [&email])?;
-        tx.execute("DELETE FROM invitation_tokens WHERE email=?", [&email])?;
+        tx.execute("INSERT OR IGNORE INTO members(email) VALUES(?)", [&email])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO roles VALUES(?,?,?)",
+            rusqlite::params![app.space, email, role],
+        )?;
+        tx.execute(
+            "DELETE FROM space_invites WHERE space=? AND email=?",
+            rusqlite::params![app.space, email],
+        )?;
         tx.commit()?;
         Ok(Json(json!({"ok":true})))
     })
@@ -165,8 +198,8 @@ fn git_remote(app: &App, args: &[&str]) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
 }
-pub async fn remotes(State(app): State<App>, Extension(user): Extension<User>) -> Api {
-    app.admin.authorize(&user)?;
+pub async fn remotes(Extension(app): Extension<App>, Extension(user): Extension<User>) -> Api {
+    spaces::admin(&app, &user)?;
     run(move || {
         Ok(Json(
             json!({"remotes":git_remote(&app,&[])?.lines().collect::<Vec<_>>()}),
@@ -175,11 +208,11 @@ pub async fn remotes(State(app): State<App>, Extension(user): Extension<User>) -
     .await
 }
 pub async fn add_remote(
-    State(app): State<App>,
+    Extension(app): Extension<App>,
     Extension(user): Extension<User>,
     Json(req): Json<Remote>,
 ) -> Api {
-    app.admin.authorize(&user)?;
+    spaces::admin(&app, &user)?;
     let name = req.name.trim();
     if name.is_empty()
         || name.len() > 80
@@ -211,7 +244,11 @@ pub async fn add_remote(
     let (name, url) = (name.to_owned(), url.to_owned());
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
-        git_remote(&app, &["add", "--", &name, &url])?;
+        let exists = git_remote(&app, &[])?.lines().any(|remote| remote == name);
+        git_remote(
+            &app,
+            &[if exists { "set-url" } else { "add" }, "--", &name, &url],
+        )?;
         Ok(Json(json!({"ok":true})))
     })
     .await

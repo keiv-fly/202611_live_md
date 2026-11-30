@@ -8,7 +8,8 @@ use std::process::Command;
 pub struct Branch(pub App);
 impl FromRequestParts<App> for Branch {
     type Rejection = Error;
-    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self> {
+    async fn from_request_parts(parts: &mut Parts, _root: &App) -> Result<Self> {
+        let app = parts.extensions.get::<App>().ok_or_else(spaces::denied)?;
         let params = axum::extract::Query::<HashMap<String, String>>::try_from_uri(&parts.uri)
             .map_err(|_| Error::bad("Invalid branch"))?;
         let Some(name) = params.get("branch").filter(|n| !n.is_empty()).cloned() else {
@@ -80,6 +81,8 @@ fn select(root: &App, name: &str) -> Result<App> {
     let db = Connection::open(data.join("workspace.sqlite"))?;
     workspace::init(&db, &repo)?;
     let app = Arc::new(Service {
+        space: root.space.clone(),
+        spaces: Mutex::default(),
         repo,
         data,
         db: Mutex::new(db),
@@ -94,7 +97,7 @@ fn select(root: &App, name: &str) -> Result<App> {
     branches.insert(name.into(), app.clone());
     Ok(app)
 }
-pub async fn list(State(app): State<App>) -> Api {
+pub async fn list(axum::Extension(app): axum::Extension<App>) -> Api {
     run(move || {
         let refs = git(
             &app,

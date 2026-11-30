@@ -775,3 +775,9 @@ dialog .primary {
 .admin-panel .admin-invite { grid-template-columns: 1fr; }
 .admin-panel #remotes { margin-top: 32px; border-top: 1px solid var(--line); }
 .password-form { display: grid; gap: 12px; }
+.workspace-picker, .admin-panel select {
+  max-width: 100%; padding: 5px; border: 1px solid var(--line);
+  border-radius: 4px; background: var(--surface); color: var(--ink); font: inherit;
+}
+.tree-folder > summary { padding: 5px 8px; cursor: pointer; overflow-wrap: anywhere; }
+.tree-children { padding-left: 12px; border-left: 1px solid var(--line); }

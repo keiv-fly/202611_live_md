@@ -58,7 +58,7 @@ impl Room {
         };
         room.replace_text(&disk);
         // Persist the initial CRDT identities before any client receives them.
-        room.save(app, name, false)?;
+        room.save(app, name, None)?;
         Ok(room)
     }
     fn replace_text(&mut self, new: &str) {
@@ -93,7 +93,7 @@ impl Room {
         }
         self.source = new.to_owned();
     }
-    fn save(&mut self, app: &App, name: &str, write: bool) -> Result<()> {
+    fn save(&mut self, app: &App, name: &str, author: Option<&str>) -> Result<()> {
         let doc = self.awareness.doc();
         let text = doc.get_or_insert_text("markdown");
         let txn = doc.transact();
@@ -109,7 +109,7 @@ impl Room {
             params![name, source, bytes],
         )?;
         workspace::index(&tx, name, &source)?;
-        let dirty = write && source != self.source;
+        let dirty = author.is_some() && source != self.source;
         if dirty {
             tx.execute(
                 "INSERT INTO pending_writes(path,previous) VALUES(?,?)",
@@ -120,6 +120,7 @@ impl Room {
         if dirty {
             workspace::write_text(&workspace::safe_path(&app.repo, name)?, &source)?;
             db.execute("DELETE FROM pending_writes WHERE path=?", [name])?;
+            workspace::auto_stage(app, author.unwrap(), name);
         }
         self.source = source;
         Ok(())
@@ -129,7 +130,7 @@ impl Room {
         if self.source != source {
             let sv = self.awareness.doc().transact().state_vector();
             self.replace_text(&source);
-            self.save(app, name, false)?;
+            self.save(app, name, None)?;
             let update = self
                 .awareness
                 .doc()
@@ -212,7 +213,7 @@ impl Room {
             .handle_message(&mut self.awareness, msg)
             .map_err(|_| Error::bad("Invalid sync update"))?;
         if changed {
-            if let Err(error) = self.save(app, name, true) {
+            if let Err(error) = self.save(app, name, Some(email)) {
                 self.closed = true;
                 let _ = self.events.send(Vec::new());
                 return Err(error);
@@ -297,16 +298,16 @@ async fn session(
     let mut validate = tokio::time::interval(std::time::Duration::from_secs(20));
     loop {
         tokio::select! {
-            _=validate.tick()=>{ if auth::identity(&app,&user.token).is_err(){break} }
+            _=validate.tick()=>{ if workspace_identity(&app,&user.token).is_err(){break} }
             msg=events.recv()=>match msg {
-                Ok(bytes) if !bytes.is_empty() && auth::identity(&app,&user.token).is_ok()=>if socket.send(Frame::Binary(bytes.into())).await.is_err(){break},
+                Ok(bytes) if !bytes.is_empty() && workspace_identity(&app,&user.token).is_ok()=>if socket.send(Frame::Binary(bytes.into())).await.is_err(){break},
                 _=>break,
             },
             frame=socket.recv()=>match frame{
                 Some(Ok(Frame::Binary(bytes)))=>{
                     let state=app.clone();let path=name.clone(); let token=user.token.clone();
                     let reply=run(move||{
-                        let email=auth::identity(&state,&token)?;
+                        let email=workspace_identity(&state,&token)?;
                         let mut rooms=state.workspace.lock().unwrap();
                         let room=rooms.get_mut(&path).ok_or_else(||Error::bad("Room closed"))?;
                         if room.closed{return Err(Error::bad("Room is restarting"))}
@@ -331,4 +332,10 @@ async fn session(
             rooms.remove(&name);
         }
     }
+}
+
+fn workspace_identity(app: &App, token: &str) -> Result<String> {
+    let email = auth::identity(app, token)?;
+    spaces::check(app, &email)?;
+    Ok(email)
 }

@@ -10,7 +10,7 @@ use std::{
 use uuid::Uuid;
 
 pub const MAX_DOC: usize = 4 * 1024 * 1024;
-pub fn init_repo(repo: &Path) -> anyhow::Result<()> {
+pub fn init_repo(repo: &Path, remote: Option<&str>) -> anyhow::Result<()> {
     if repo.join(".git").is_dir() {
         return Ok(());
     }
@@ -35,7 +35,7 @@ pub fn init_repo(repo: &Path) -> anyhow::Result<()> {
         anyhow::ensure!(status.success(), "Git initialization failed");
         Ok(())
     };
-    if let Ok(remote) = env::var("LIVE_MD_REMOTE") {
+    if let Some(remote) = remote {
         anyhow::ensure!(
             remote.starts_with("https://github.com/"),
             "LIVE_MD_REMOTE must be a GitHub HTTPS URL"
@@ -58,12 +58,17 @@ pub fn init_repo(repo: &Path) -> anyhow::Result<()> {
     git(&["commit", "-m", "Create workspace"])
 }
 pub fn safe_path(repo: &Path, name: &str) -> Result<PathBuf> {
+    if !(name.ends_with(".md") || name.ends_with(".comments.json")) {
+        return Err(Error::bad("Invalid document path"));
+    }
+    safe_entry(repo, name)
+}
+fn safe_entry(repo: &Path, name: &str) -> Result<PathBuf> {
     if name.is_empty()
         || name.len() > 512
         || name.starts_with('/')
         || name.contains('\\')
         || name.chars().any(char::is_control)
-        || !(name.ends_with(".md") || name.ends_with(".comments.json"))
     {
         return Err(Error::bad("Invalid document path"));
     }
@@ -90,7 +95,12 @@ pub fn safe_path(repo: &Path, name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 fn list(repo: &Path, dir: &Path) -> Result<Vec<String>> {
-    let mut all = vec![];
+    let mut files = vec![];
+    walk(repo, dir, &mut files, &mut Vec::new())?;
+    files.sort();
+    Ok(files)
+}
+fn walk(repo: &Path, dir: &Path, files: &mut Vec<String>, folders: &mut Vec<String>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let p = entry.path();
@@ -99,16 +109,16 @@ fn list(repo: &Path, dir: &Path) -> Result<Vec<String>> {
             continue;
         }
         if ty.is_dir() {
-            all.extend(list(repo, &p)?);
+            folders.push(p.strip_prefix(repo).unwrap().to_string_lossy().into_owned());
+            walk(repo, &p, files, folders)?;
         } else if ty.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md") {
             let name = p.strip_prefix(repo).unwrap().to_string_lossy().to_string();
             if safe_path(repo, &name).is_ok() {
-                all.push(name)
+                files.push(name)
             }
         }
     }
-    all.sort();
-    Ok(all)
+    Ok(())
 }
 pub fn read_text(path: &Path) -> Result<String> {
     let meta = fs::metadata(path).map_err(|e| {
@@ -258,9 +268,44 @@ pub struct Search {
 pub async fn files(branches::Branch(app): branches::Branch) -> Api {
     run(move || {
         let _guard = app.workspace.lock().unwrap();
-        Ok(Json(json!({"files":list(&app.repo,&app.repo)?})))
+        let (mut files, mut folders) = (vec![], vec![]);
+        walk(&app.repo, &app.repo, &mut files, &mut folders)?;
+        files.sort();
+        folders.sort();
+        Ok(Json(json!({"files":files,"folders":folders})))
     })
     .await
+}
+pub async fn folder(
+    branches::Branch(app): branches::Branch,
+    Extension(user): Extension<auth::User>,
+    Json(req): Json<FileQuery>,
+) -> Api {
+    run(move || {
+        let _guard = app.workspace.lock().unwrap();
+        let dir = safe_entry(&app.repo, &req.path)?;
+        if dir.exists() {
+            return Err(Error::conflict("This path already exists"));
+        }
+        fs::create_dir_all(&dir)?;
+        write_text(&dir.join(".gitkeep"), "")?;
+        auto_stage(&app, &user.email, &format!("{}/.gitkeep", req.path));
+        Ok(Json(json!({"ok":true})))
+    })
+    .await
+}
+pub fn auto_stage(app: &App, email: &str, path: &str) {
+    let req = git::GitRequest {
+        action: "auto_stage".into(),
+        path: Some(path.into()),
+        remote: None,
+        message: None,
+        revision: None,
+        staged: None,
+    };
+    if let Err(error) = git::execute(&app.repo, &app.data.join("indexes"), email, req) {
+        eprintln!("Automatic staging failed: {error}");
+    }
 }
 pub async fn read(branches::Branch(app): branches::Branch, Query(q): Query<FileQuery>) -> Api {
     run(move || {
@@ -271,7 +316,11 @@ pub async fn read(branches::Branch(app): branches::Branch, Query(q): Query<FileQ
     })
     .await
 }
-pub async fn create(branches::Branch(app): branches::Branch, Json(req): Json<FileWrite>) -> Api {
+pub async fn create(
+    branches::Branch(app): branches::Branch,
+    Extension(user): Extension<auth::User>,
+    Json(req): Json<FileWrite>,
+) -> Api {
     run(move || {
         let _guard = app.workspace.lock().unwrap();
         let p = safe_path(&app.repo, &req.path)?;
@@ -283,11 +332,16 @@ pub async fn create(branches::Branch(app): branches::Branch, Json(req): Json<Fil
         }
         write_text(&p, &req.text)?;
         index(&app.db.lock().unwrap(), &req.path, &req.text)?;
+        auto_stage(&app, &user.email, &req.path);
         Ok(Json(json!({"ok":true})))
     })
     .await
 }
-pub async fn update(branches::Branch(app): branches::Branch, Json(req): Json<FileWrite>) -> Api {
+pub async fn update(
+    branches::Branch(app): branches::Branch,
+    Extension(user): Extension<auth::User>,
+    Json(req): Json<FileWrite>,
+) -> Api {
     run(move || {
         let _guard = app.workspace.lock().unwrap();
         let md = req
@@ -321,6 +375,7 @@ pub async fn update(branches::Branch(app): branches::Branch, Json(req): Json<Fil
             ));
         }
         write_text(&p, &text)?;
+        auto_stage(&app, &user.email, &req.path);
         Ok(Json(json!({"text":text})))
     })
     .await
@@ -390,7 +445,14 @@ pub async fn git(
         let mut rooms = app.workspace.lock().unwrap();
         recover_writes(&app.db.lock().unwrap(), &app.repo)?;
         if let Some(path) = req.path.as_deref().filter(|s| !s.is_empty()) {
-            safe_path(&app.repo, path)?;
+            if let Some(parent) = path.strip_suffix("/.gitkeep") {
+                let marker = safe_entry(&app.repo, parent)?.join(".gitkeep");
+                if marker.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+                    return Err(Error::bad("Invalid folder marker"));
+                }
+            } else {
+                safe_path(&app.repo, path)?;
+            }
             if req.action == "stage_pair" {
                 let side = path
                     .strip_suffix(".md")
@@ -440,7 +502,11 @@ pub struct Rename {
     path: String,
     new_path: String,
 }
-pub async fn rename(branches::Branch(app): branches::Branch, Json(req): Json<Rename>) -> Api {
+pub async fn rename(
+    branches::Branch(app): branches::Branch,
+    Extension(user): Extension<auth::User>,
+    Json(req): Json<Rename>,
+) -> Api {
     run(move || {
         let mut rooms = app.workspace.lock().unwrap();
         let old = safe_path(&app.repo, &req.path)?;
@@ -488,6 +554,12 @@ pub async fn rename(branches::Branch(app): branches::Branch, Json(req): Json<Ren
                 fs::rename(&new_side, &old_side)?
             }
             return Err(e.into());
+        }
+        auto_stage(&app, &user.email, &req.path);
+        auto_stage(&app, &user.email, &req.new_path);
+        if has_side {
+            auto_stage(&app, &user.email, &side(&req.path)?);
+            auto_stage(&app, &user.email, &side(&req.new_path)?);
         }
         rooms.remove(&req.path);
         Ok(Json(json!({"path":req.new_path})))

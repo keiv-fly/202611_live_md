@@ -152,26 +152,31 @@ pub fn issue_invitation(
     lifetime_seconds: i64,
 ) -> rusqlite::Result<String> {
     let token = Uuid::new_v4().simple().to_string();
-    save_invitation(db, email, &token, lifetime_seconds)?;
+    let tx = db.transaction()?;
+    write_invitation(
+        &tx,
+        spaces::DEFAULT,
+        email,
+        "Admin",
+        &token,
+        lifetime_seconds,
+    )?;
+    tx.commit()?;
     Ok(token)
 }
-
-pub fn save_invitation(
-    db: &mut Connection,
+pub fn write_invitation(
+    tx: &rusqlite::Transaction,
+    space: &str,
     email: &str,
+    role: &str,
     token: &str,
-    lifetime_seconds: i64,
+    lifetime: i64,
 ) -> rusqlite::Result<()> {
-    let tx = db.transaction()?;
     tx.execute(
-        "INSERT OR REPLACE INTO invites VALUES(?,?)",
-        params![email, now() + lifetime_seconds],
+        "INSERT OR REPLACE INTO space_invites(space,email,role,expires,digest) VALUES(?,?,?,?,?)",
+        params![space, email, role, now() + lifetime, hash(token)],
     )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO invitation_tokens VALUES(?,?)",
-        params![email, hash(token)],
-    )?;
-    tx.commit()
+    Ok(())
 }
 pub async fn login(State(app): State<App>, Json(req): Json<Address>) -> Api {
     let email = normalize(&req.email)?;
@@ -180,7 +185,7 @@ pub async fn login(State(app): State<App>, Json(req): Json<Address>) -> Api {
         let code=format!("{:08}",random%100_000_000);
         let issue={
             let db=app.identity_db.lock().unwrap();
-            let allowed:bool=db.query_row("SELECT EXISTS(SELECT email FROM members WHERE email=?1 UNION SELECT email FROM invites WHERE email=?1 AND expires>?2)",params![email,now()],|r|r.get(0))?;
+            let allowed:bool=db.query_row("SELECT EXISTS(SELECT email FROM members WHERE email=?1 UNION SELECT email FROM space_invites WHERE email=?1 AND expires>?2)",params![email,now()],|r|r.get(0))?;
             allowed && db.execute("INSERT INTO codes VALUES(?,?,?,0) ON CONFLICT(email) DO UPDATE SET digest=excluded.digest,issued=excluded.issued,attempts=0 WHERE issued < excluded.issued-30",params![email,hash(&code),now()])?>0
         };
         if issue{app.mail.deliver(&email,"Your Live Markdown sign-in code",&format!("Your sign-in code is {code}. It expires in ten minutes."))?;}
@@ -209,6 +214,8 @@ pub async fn verify(State(app): State<App>, Json(req): Json<Verify>) -> Result<R
             "Invalid or expired code".into(),
         ));
     }
+    tx.execute("INSERT OR IGNORE INTO roles SELECT space,email,role FROM space_invites WHERE email=? AND expires>?",params![email,now()])?;
+    tx.execute("DELETE FROM space_invites WHERE email=?", [&email])?;
     finish_login(&app, tx, email)
 }
 
@@ -219,7 +226,25 @@ pub struct InviteToken {
 pub async fn redeem(State(app): State<App>, Json(req): Json<InviteToken>) -> Result<Response> {
     let mut db = app.identity_db.lock().unwrap();
     let tx = db.transaction()?;
-    let email=tx.query_row("SELECT email FROM invitation_tokens JOIN invites USING(email) WHERE digest=? AND expires>?",params![hash(&req.token),now()],|row|row.get(0)).optional()?.ok_or_else(||Error(StatusCode::UNAUTHORIZED,"Invalid or expired invitation".into()))?;
+    let digest = hash(&req.token);
+    let email: String = tx
+        .query_row(
+            "SELECT email FROM space_invites WHERE digest=? AND expires>?",
+            params![digest, now()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| {
+            Error(
+                StatusCode::UNAUTHORIZED,
+                "Invalid or expired invitation".into(),
+            )
+        })?;
+    tx.execute(
+        "INSERT OR IGNORE INTO roles SELECT space,email,role FROM space_invites WHERE digest=?",
+        [&digest],
+    )?;
+    tx.execute("DELETE FROM space_invites WHERE digest=?", [digest])?;
     finish_login(&app, tx, email)
 }
 
@@ -229,8 +254,8 @@ pub(super) fn finish_login(
     email: String,
 ) -> Result<Response> {
     tx.execute(
-        "INSERT OR IGNORE INTO members SELECT email FROM invites WHERE email=? AND expires>?",
-        params![email, now()],
+        "INSERT OR IGNORE INTO members SELECT email FROM roles WHERE email=?",
+        [&email],
     )?;
     let member: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM members WHERE email=?)",

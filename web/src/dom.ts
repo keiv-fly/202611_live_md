@@ -23,8 +23,10 @@ export class HttpError extends Error {
 }
 export async function api<T>(url: string, body?: unknown, method = 'POST'): Promise<T> {
   const endpoint = new URL('/api/'+url,location.origin);
-  const branch=new URLSearchParams(location.search).get('branch');
-  if(branch)endpoint.searchParams.set('branch',branch);
+  for(const key of ['branch','workspace']){
+    const value=new URLSearchParams(location.search).get(key);
+    if(value)endpoint.searchParams.set(key,value);
+  }
   const response = await fetch(endpoint, body === undefined ? {} : {
     method, headers: {'Content-Type':'application/json'}, body:JSON.stringify(body)
   });

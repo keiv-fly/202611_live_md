@@ -108,11 +108,11 @@ fn checked(out: Output) -> Result<String, String> {
     }
 }
 fn supported(s: &str) -> bool {
-    s.ends_with(".md") || s.ends_with(".comments.json")
+    s.ends_with(".md") || s.ends_with(".comments.json") || s.ends_with("/.gitkeep")
 }
 fn valid_path(p: &str) -> bool {
     supported(p)
-        && Path::new(p)
+        && Path::new(p.strip_suffix("/.gitkeep").unwrap_or(p))
             .components()
             .all(|c| matches!(c, Component::Normal(v) if !v.to_string_lossy().starts_with('.')))
 }
@@ -197,6 +197,20 @@ pub fn execute(
             return Ok(
                 json!({"branch":target.branch,"remotes":target.remotes,"remote":target.remote,"staged":git.files(&["diff","--cached","--name-only","--no-renames","-z",&base])?,"changes":changes,"paired":paired,"conflicts":git.files(&["diff","--name-only","--diff-filter=U","-z"])?,"ahead":nums.next(),"behind":nums.next(),"stale":base!=head}),
             );
+        }
+        "auto_stage" if !path.is_empty() => {
+            // Keep merge resolution explicit. A stale snapshot still requires review before committing.
+            if merging {
+                return Ok(json!({"text":""}));
+            }
+            if !repo.join(path).exists()
+                && git
+                    .run(&["ls-files", "--error-unmatch", "--", path])
+                    .is_err()
+            {
+                return Ok(json!({"text":""}));
+            }
+            git.run(&["add", "-A", "--", path])?
         }
         "stage" | "stage_pair" if !path.is_empty() => {
             if base != head {

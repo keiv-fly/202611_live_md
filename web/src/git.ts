@@ -5,7 +5,8 @@ type Status = {branch:string; changes:string[]; staged:string[]; conflicts:strin
 type Result = {text:string};
 const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
 export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void,isAdmin:boolean){
-  const remoteKey='git-remote:'+(new URLSearchParams(location.search).get('branch') || '');
+  const scope=new URLSearchParams(location.search).get('workspace') || 'default';
+  const remoteKey='git-remote:'+scope+':'+(new URLSearchParams(location.search).get('branch') || '');
   const status=await git<Status>('status',{remote:sessionStorage.getItem(remoteKey)});
   branch(status.branch);
   const panel=el('section','git-panel');
@@ -65,18 +66,18 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   });
   const message=el('textarea');
   message.placeholder='Commit message';message.setAttribute('aria-label','Commit message');
-  message.value=sessionStorage.getItem('git-message:'+status.branch)||'';
-  message.oninput=()=>sessionStorage.setItem('git-message:'+status.branch,message.value);
+  message.value=sessionStorage.getItem('git-message:'+scope+':'+status.branch)||'';
+  message.oninput=()=>sessionStorage.setItem('git-message:'+scope+':'+status.branch,message.value);
   const submit=button('Commit staged changes',async()=>{
     await git<Result>('commit',{message:message.value});
-    sessionStorage.removeItem('git-message:'+status.branch);await refresh();
+    sessionStorage.removeItem('git-message:'+scope+':'+status.branch);await refresh();
   },'primary');
   panel.append(el('h3','',status.branch),switcher,remoteLabel);
   if(isAdmin) {
     const configure=el('a','quiet','Configure remotes');
     configure.href='/admin'+location.search+'#remotes';
     panel.append(configure);
-  } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace owner to add a remote in Admin.'));
+  } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace admin to add a remote in Admin.'));
   if(status.ahead!==null)panel.append(el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'));
   panel.append(row,message,submit);
   if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));
