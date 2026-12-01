@@ -151,8 +151,28 @@ function workspace(email: string, spaces:Space[], current:Space) {
     account = iconButton('settings-gear', 'Settings', openSettings);
   account.title = 'Settings for ' + email;
   const command = button('Commands', palette, 'command');
+  const toolsToggle = iconButton('menu', 'Tools menu', () => {
+    const opening = toolsToggle.getAttribute('aria-expanded') !== 'true';
+    setToolsOpen(opening);
+    if (!opening) void setPanel(null);
+  }, 'tools-toggle');
+  rail.id = 'workspace-tools';
+  side.id = 'workspace-sidebar';
+  side.hidden = panel === null;
+  toolsToggle.setAttribute('aria-controls', rail.id + ' ' + side.id);
+  setToolsOpen(false);
+  function setToolsOpen(open: boolean) {
+    toolsToggle.setAttribute('aria-expanded', String(open));
+    body.classList.toggle('tools-open', open);
+  }
+  function resetTools() {
+    setToolsOpen(false);
+    if (narrow.matches) void setPanel(null);
+  }
+  narrow.addEventListener('change', resetTools);
   command.prepend(icon('search'));
   top.append(
+    toolsToggle,
     brand(),
     el('span', 'topline'),
     workspacePicker(spaces,current),
@@ -166,7 +186,6 @@ function workspace(email: string, spaces:Space[], current:Space) {
   body.append(rail, side, main);
   main.append(tabbar, view);
   app.replaceChildren(frame);
-  side.id = 'workspace-sidebar';
   for (const p of Object.keys(icons) as Panel[]) {
     const b = iconButton(icons[p], p, () => setPanel(panel === p ? null : p), 'railbutton');
     b.setAttribute('aria-controls', side.id);
@@ -180,6 +199,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       await api('logout', {});
       session?.dispose();
       window.removeEventListener('keydown', keys);
+      narrow.removeEventListener('change', resetTools);
       login();
     },
     'railbutton',
@@ -262,7 +282,10 @@ function workspace(email: string, spaces:Space[], current:Space) {
       tabs.push({ path, layout: { mode: mode || 'Source', split: false, classes: ['stage'] } });
       i = tabs.length - 1;
     }
-    if (narrow.matches) panel = null;
+    if (narrow.matches) {
+      panel = null;
+      setToolsOpen(false);
+    }
     activate(i);
     if (line !== undefined && session) {
       const opened = session;
@@ -326,6 +349,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
   }
   async function setPanel(p: Panel | null) {
     panel = p;
+    if (p && narrow.matches) setToolsOpen(true);
     const stamp = ++generation;
     rail
       .querySelectorAll<HTMLElement>('[data-panel]')

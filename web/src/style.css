@@ -76,6 +76,7 @@ a:hover { text-decoration: underline; }
 }
 .command .codicon { color: var(--muted); }
 .topbar > .appearance { margin-left: auto; }
+.tools-toggle { display: none; }
 .body { flex: 1; display: flex; min-height: 0; padding: 0 5px; }
 .rail, .sidebar, .work { border: 1px solid var(--frame); }
 .rail { width: 44px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 7px 0; border-radius: 8px 0 0 8px; }
@@ -267,7 +268,12 @@ dialog .primary { justify-self: end; }
   .paper { padding: 10px 16px; }
 }
 @media (max-width: 520px) {
+  .topbar { height: 44px; }
+  .tools-toggle { display: inline-grid; width: 44px; height: 44px; }
   .body { position: relative; }
+  .body > .rail { display: none; }
+  .body.tools-open > .rail { display: flex; position: absolute; inset: 0 auto 0 5px; z-index: 5; background: var(--shell); }
+  .work { margin-left: 0; }
   .sidebar { position: absolute; inset: 0 auto 0 49px; width: min(230px, calc(100% - 60px)); z-index: 5; background: var(--shell); box-shadow: 4px 2px 8px var(--shadow); }
   .topbar .brand > :last-child, .topline { display: none; }
   .topbar .workspace-picker { max-width: 33vw; }
