@@ -1,4 +1,4 @@
-import { api, ask, button, el } from './dom';
+import { api, ask, button, confirmAction, el, icon } from './dom';
 import { passwordForm } from './password';
 
 type Directory = {
@@ -17,7 +17,8 @@ export function settingsUrl(section = 'account') {
 export function settingsPage(email:string, workspaceAdmin:boolean, globalAdmin:boolean, picker?:HTMLSelectElement) {
   document.title = 'Settings · Folio';
   const panel = el('section', 'admin-panel');
-  const back = el('a', 'quiet', '← Workspace');
+  const back = el('a', 'quiet back', 'Workspace');
+  back.prepend(icon('arrow-left'));
   const workspace = new URL('/', location.origin);
   workspace.search = location.search;
   workspace.searchParams.delete('section');
@@ -111,8 +112,8 @@ function memberSettings(owner:string) {
       const isOwner = address === owner;
       team.append(row(address, isOwner ? 'Global admin · Admin' : roles[address], isOwner ? [] : [
         button(roles[address]==='Admin'?'Make Contributor':'Make Admin',()=>mutate('admin/members/add', address, 'Role updated.',false,roles[address]==='Admin'?'Contributor':'Admin'),'admin-action'),
-        button('Remove', () => {
-          if (confirm('Remove ' + address + ' from this workspace?'))
+        button('Remove', async () => {
+          if (await confirmAction('Remove member?', 'Remove ' + address + ' from this workspace?', 'Remove'))
             return mutate('admin/members/remove', address, 'Access removed for ' + address + '.');
         }, 'admin-action danger'),
       ]));
@@ -124,8 +125,8 @@ function memberSettings(owner:string) {
       const date = new Date(invite.expires * 1000).toLocaleDateString(undefined, {dateStyle: 'medium'});
       pending.append(row(invite.email, (expired ? 'Expired ' : 'Expires ') + date, [
         button('Resend', () => mutate('invite', invite.email, 'Invitation resent to ' + invite.email + '.',false,invite.role), 'admin-action'),
-        button('Revoke', () => {
-          if (confirm('Revoke the invitation for ' + invite.email + '?'))
+        button('Revoke', async () => {
+          if (await confirmAction('Revoke invitation?', 'Revoke the invitation for ' + invite.email + '?', 'Revoke'))
             return mutate('admin/invitations/revoke', invite.email, 'Invitation revoked.');
         }, 'admin-action danger'),
       ]));
@@ -206,7 +207,7 @@ function remoteSettings() {
   const status = el('p', 'admin-feedback');
   status.setAttribute('role', 'status');
   const remove = button('Remove token', async () => {
-    if (confirm('Remove the saved token for ' + target.selectedOptions[0].textContent + '?'))
+    if (await confirmAction('Remove token?', 'Remove the saved token for ' + target.selectedOptions[0].textContent + '?', 'Remove'))
       await updateCredential(null);
   }, 'admin-action');
   credentialForm.append(targetLabel, tokenLabel, save, remove, status);

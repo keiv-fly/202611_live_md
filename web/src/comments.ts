@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { api, ask, button, el, report } from './dom';
+import { api, ask, button, el, icon, report } from './dom';
 import {
   anchor,
   changeThreads,
@@ -35,7 +35,7 @@ export async function comments(container: HTMLElement, s: Session) {
     if (turn !== serial || !container.isConnected) return;
     const list = el('div', 'threadlist');
     const add = button(
-      '＋ New comment',
+      'New comment',
       async () => {
         const r = s.currentSelection();
         if (r.from === r.to) throw Error('Select a passage in the document first.');
@@ -56,6 +56,7 @@ export async function comments(container: HTMLElement, s: Session) {
       },
       'primary',
     );
+    add.prepend(icon('comment-add'));
     container.replaceChildren(add, list);
     const message = (body: string) => ({
       id: crypto.randomUUID(),

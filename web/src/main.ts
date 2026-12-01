@@ -1,4 +1,4 @@
-import { api, ask, button, dialog, el, HttpError, report } from './dom';
+import { api, ask, button, confirmAction, dialog, el, icon, iconButton, markdownIcon, HttpError, report } from './dom';
 import { loadRust } from './model';
 import { Session, modes, type Layout, type Mode } from './editor';
 import { comments } from './comments';
@@ -7,6 +7,13 @@ import { settingsPage, settingsUrl } from './admin';
 import { themeControl } from './theme';
 import { passwordForm } from './password';
 import './style.css';
+
+function syncBrowserColor() {
+  const color = getComputedStyle(document.documentElement).getPropertyValue('--shell').trim();
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color);
+}
+syncBrowserColor();
+document.addEventListener('themechange', syncBrowserColor);
 
 const app = document.querySelector<HTMLElement>('#app')!;
 const mark = () => el('span', 'mark', 'F');
@@ -91,10 +98,10 @@ function login() {
 type Tab = { path: string; layout: Layout };
 type Panel = 'Explorer' | 'Search' | 'Comments' | 'Source Control';
 const icons: Record<Panel, string> = {
-  Explorer: '▤',
-  Search: '⌕',
-  Comments: '▢',
-  'Source Control': '⑂',
+  Explorer: 'files',
+  Search: 'search',
+  'Source Control': 'source-control',
+  Comments: 'comment-discussion',
 };
 function openSettings() {
   location.assign(settingsUrl());
@@ -124,10 +131,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
   const tabs: Tab[] = (stored.tabs || []).filter(
     (t) => typeof t.path === 'string' && modes.includes(t.layout?.mode),
   );
+  const narrow = matchMedia('(max-width: 520px)');
   let active = stored.active ?? -1,
     files: string[] = [], folders:string[] = [],
     session: Session | undefined,
-    panel: Panel | null = 'Explorer',
+    panel: Panel | null = narrow.matches ? null : 'Explorer',
     generation = 0;
   const frame = el('section', 'workspace'),
     top = el('header', 'topbar'),
@@ -139,19 +147,20 @@ function workspace(email: string, spaces:Space[], current:Space) {
   const tabbar = el('nav', 'tabbar'),
     view = el('div', 'view'),
     badge = el('span', 'connection', current.name),
-    branch = el('span', 'branch', '⑂ Git'),
-    account = button('Settings', openSettings, 'invite');
+    branch = button('Git', () => setPanel('Source Control'), 'branch'),
+    account = iconButton('settings-gear', 'Settings', openSettings);
   account.title = 'Settings for ' + email;
-  const grow = el('span', 'grow');
+  const command = button('Commands', palette, 'command');
+  command.prepend(icon('search'));
   top.append(
     brand(),
     el('span', 'topline'),
     workspacePicker(spaces,current),
-    grow,
-    button('⌕  Commands', palette, 'command'),
+    command,
     themeControl(),
     account,
   );
+  branch.prepend(icon('git-branch'));
   foot.append(branch, badge, el('span', 'grow'), el('span', '', 'Markdown'));
   frame.append(top, body, foot);
   body.append(rail, side, main);
@@ -159,16 +168,14 @@ function workspace(email: string, spaces:Space[], current:Space) {
   app.replaceChildren(frame);
   side.id = 'workspace-sidebar';
   for (const p of Object.keys(icons) as Panel[]) {
-    const b = button(icons[p], () => setPanel(panel === p ? null : p), 'railbutton');
-    b.title = p;
-    b.setAttribute('aria-label', p);
+    const b = iconButton(icons[p], p, () => setPanel(panel === p ? null : p), 'railbutton');
     b.setAttribute('aria-controls', side.id);
     b.dataset.panel = p;
     rail.append(b);
   }
   rail.append(el('span', 'grow'));
-  const logout = button(
-    '↪',
+  const logout = iconButton(
+    'sign-out', 'Sign out',
     async () => {
       await api('logout', {});
       session?.dispose();
@@ -177,12 +184,15 @@ function workspace(email: string, spaces:Space[], current:Space) {
     },
     'railbutton',
   );
-  logout.title = 'Sign out';
   rail.append(logout);
   const save = () => localStorage.setItem(key, JSON.stringify({ tabs, active }));
   const setBranch = (name: string) => {
-    branch.textContent = '⑂ ' + name;
+    branch.replaceChildren(icon('git-branch'), name);
   };
+  const requestedBranch = new URLSearchParams(location.search).get('branch');
+  if (requestedBranch) setBranch(requestedBranch);
+  else void api<{ default: string }>('branches').then(data => setBranch(data.default)).catch(report);
+  branch.title = 'Open Source Control';
   async function refreshFiles() {
     const tree=await api<{files:string[];folders:string[]}>('files');
     files=tree.files; folders=tree.folders;
@@ -222,18 +232,13 @@ function workspace(email: string, spaces:Space[], current:Space) {
       activate(active);
     }
   }
-  function deleteFile(path: string) {
-    const d = dialog('Delete Markdown file?');
-    const actions = el('div', 'delete-actions');
-    const cancel = button('Cancel', () => d.close());
-    actions.append(cancel, button('Delete file', async () => {
-      d.close();
-      const { warning } = await api<{ warning: string | null }>('file', { path }, 'DELETE');
-      await forgetFile(path);
-      if (warning) report(warning);
-    }, 'danger'));
-    d.append(el('p', '', `${path} and any discussions will be removed. Review and commit the deletion in Source Control.`), actions);
-    cancel.focus();
+  async function deleteFile(path: string) {
+    const confirmed = await confirmAction('Delete Markdown file?',
+      `${path} and any discussions will be removed. Review and commit the deletion in Source Control.`, 'Delete file');
+    if (!confirmed) return;
+    const { warning } = await api<{ warning: string | null }>('file', { path }, 'DELETE');
+    await forgetFile(path);
+    if (warning) report(warning);
   }
   async function forgetFile(path: string) {
     files = files.filter((file) => file !== path);
@@ -257,6 +262,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       tabs.push({ path, layout: { mode: mode || 'Source', split: false, classes: ['stage'] } });
       i = tabs.length - 1;
     }
+    if (narrow.matches) panel = null;
     activate(i);
     if (line !== undefined && session) {
       const opened = session;
@@ -275,20 +281,21 @@ function workspace(email: string, spaces:Space[], current:Space) {
     tabs.forEach((t, i) => {
       const tab = el('span', 'tab ' + (i === active ? 'active' : ''));
       const name = button(t.path.split('/').pop()!, () => activate(i), 'tab-name');
+      if (i === active) name.setAttribute('aria-current', 'page');
       name.title = t.path + ' · ' + t.layout.mode;
-      const close = button(
-        '×',
+      name.prepend(markdownIcon());
+      const close = iconButton(
+        'close', 'Close ' + t.path,
         () => {
           tabs.splice(i, 1);
           activate(i < active ? active - 1 : Math.min(active, tabs.length - 1));
         },
         'tabclose',
       );
-      close.title = 'Close ' + t.path;
       tab.append(name, close);
       tabbar.append(tab);
     });
-    tabbar.append(button('＋', newFile, 'tabclose'));
+    tabbar.append(iconButton('add', 'New file', newFile, 'new-tab'));
   }
   function activate(i: number) {
     session?.dispose();
@@ -337,7 +344,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
     head.append(el('h2', '', p));
     side.replaceChildren(head, box);
     if (p === 'Explorer') {
-      head.append(button('File +', newFile, 'smallbtn'),button('Folder +',newFolder,'smallbtn'));
+      head.append(iconButton('new-file', 'New file', newFile), iconButton('new-folder', 'New folder', newFolder));
       const header = el('div', 'sectionlabel', 'Workspace files');
       box.append(header);
       const parents=new Map<string,HTMLElement>([['',box]]);
@@ -346,8 +353,12 @@ function workspace(email: string, spaces:Space[], current:Space) {
         const details=el('details','tree-folder'),summary=el('summary','',name);
         details.open=expanded.has(path);
         details.ontoggle=()=>{ if(details.open)expanded.add(path);else expanded.delete(path); };
+        summary.prepend(icon('chevron-right'));
         const children=el('div','tree-children');
-        children.append(button('File +',()=>newFile(path),'smallbtn'), button('Folder +',()=>newFolder(path),'smallbtn'));
+        const actions = el('div', 'folder-actions');
+        actions.append(iconButton('new-file', 'New file in ' + path, () => newFile(path)),
+          iconButton('new-folder', 'New folder in ' + path, () => newFolder(path)));
+        children.append(actions);
         details.append(summary,children);
         parents.get(parts.join('/'))?.append(details);
         parents.set(path,children);
@@ -355,11 +366,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
       for(const path of files){
         const parts=path.split('/'), name=parts.pop()!;
         const item=button(name,()=>openFile(path),'file '+(session?.path===path?'current':''));
-        item.prepend(el('span','md-icon','M↓'));
+        item.prepend(markdownIcon());
         item.title=path;
+        if (session?.path === path) item.setAttribute('aria-current', 'page');
         const row = el('div', 'file-row');
-        const remove = button('Delete', () => deleteFile(path), 'smallbtn danger');
-        remove.setAttribute('aria-label', 'Delete ' + path);
+        const remove = iconButton('trash', 'Delete ' + path, () => deleteFile(path));
         row.append(item, remove);
         parents.get(parts.join('/'))?.append(row);
       }
@@ -408,7 +419,9 @@ function workspace(email: string, spaces:Space[], current:Space) {
   function palette() {
     const d = dialog('Commands'),
       input = el('input');
+    d.classList.add('command-palette');
     input.placeholder = 'Find an action or file';
+    input.setAttribute('aria-label', input.placeholder);
     const list = el('div', 'palette');
     const path = session?.path;
     d.append(input, list);
@@ -425,25 +438,48 @@ function workspace(email: string, spaces:Space[], current:Space) {
       ...Object.keys(icons).map((p) => [p, () => setPanel(p as Panel)] as [string, () => unknown]),
       ...files.map((p) => [p, () => openFile(p)] as [string, () => unknown]),
     ];
+    list.id = 'command-results';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Matching commands and files');
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-controls', list.id);
+    input.setAttribute('aria-expanded', 'true');
+    input.setAttribute('aria-autocomplete', 'list');
+    let selected = 0;
+    function select(index: number) {
+      const rows = [...list.querySelectorAll('button')];
+      selected = Math.max(0, Math.min(index, rows.length - 1));
+      rows.forEach((row, i) => {
+        row.classList.toggle('current', i === selected);
+        row.setAttribute('aria-selected', String(i === selected));
+      });
+      if (rows[selected]) input.setAttribute('aria-activedescendant', rows[selected].id);
+      else input.removeAttribute('aria-activedescendant');
+      rows[selected]?.scrollIntoView({ block: 'nearest' });
+    }
     function draw() {
       list.replaceChildren();
       for (const [name, act] of items.filter(([s]) =>
         s.toLowerCase().includes(input.value.toLowerCase()),
-      ))
-        list.append(
-          button(
-            name,
-            () => {
-              d.close();
-              return act();
-            },
-            'paletteitem',
-          ),
-        );
+      )) {
+        const row = button(name, () => { d.close(); return act(); }, 'paletteitem');
+        row.id = 'command-result-' + list.childElementCount;
+        row.setAttribute('role', 'option');
+        row.tabIndex = -1;
+        list.append(row);
+      }
+      select(0);
     }
     input.oninput = draw;
     input.onkeydown = (e) => {
-      if (e.key === 'Enter') list.querySelector('button')?.click();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        list.querySelector<HTMLButtonElement>('.current')?.click();
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        select(selected + (e.key === 'ArrowDown' ? 1 : -1));
+      }
     };
     draw();
     input.focus();
@@ -530,6 +566,7 @@ async function start() {
     area.append(el('h1','','No access to this workspace'));
     for(const space of spaces)area.append(button(space.name,()=>location.assign('/?workspace='+encodeURIComponent(space.id))));
     area.append(button('Account settings', () => location.assign('/settings')), button('Sign out',async()=>{await api('logout',{}); login();}));
+    area.classList.add('access-state');
     app.replaceChildren(area);
     return;
   }
@@ -537,9 +574,7 @@ async function start() {
   workspace(user.email, spaces,current);
 }
 void start().catch((e) => {
-  app.replaceChildren(
-    el('h1', 'startup', 'Workspace unavailable'),
-    el('p', 'startup', e.message),
-    button('Retry', start, 'primary'),
-  );
+  const page = el('section', 'access-state admin-panel');
+  page.append(el('h1', '', 'Workspace unavailable'), el('p', '', e.message), button('Retry', start, 'primary'));
+  app.replaceChildren(page);
 });

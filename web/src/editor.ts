@@ -5,12 +5,13 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { isDark } from './theme';
+import { search } from '@codemirror/search';
 import { basicSetup } from 'codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { button, el, report } from './dom';
+import { button, el, icon, iconButton, report } from './dom';
 import { parse, rust, type Block } from './model';
 import { clipboardMd, markdownHtml } from './clipboard';
 
@@ -22,18 +23,19 @@ export interface Layout {
   split: boolean;
   classes: string[];
 }
-const darkEditor = [
-  EditorView.theme({}, { dark: true }),
-  syntaxHighlighting(HighlightStyle.define([
-    { tag: tags.heading, color: '#b4dfc3', fontWeight: 'bold' },
-    { tag: tags.emphasis, fontStyle: 'italic' },
-    { tag: tags.strong, fontWeight: 'bold' },
-    { tag: [tags.link, tags.url], color: '#9dc9eb', textDecoration: 'underline' },
-    { tag: [tags.monospace, tags.string], color: '#e5c18f' },
-    { tag: [tags.processingInstruction, tags.meta, tags.comment], color: '#a4b5a8' },
-    { tag: tags.keyword, color: '#d6b8ea' },
-  ])),
-];
+const editorScheme = () => EditorView.theme({}, { dark: isDark() });
+const markdownColors = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.heading, color: 'var(--syntax-heading)', fontWeight: 'bold' },
+  { tag: tags.emphasis, color: 'var(--syntax-emphasis)', fontStyle: 'italic' },
+  { tag: tags.strong, color: 'var(--syntax-emphasis)', fontWeight: 'bold' },
+  { tag: tags.strikethrough, textDecoration: 'line-through' },
+  { tag: [tags.link, tags.url], color: 'var(--link)', textDecoration: 'underline' },
+  { tag: tags.monospace, color: 'var(--syntax-heading)' },
+  { tag: tags.quote, color: 'var(--syntax-quote)' },
+  { tag: tags.string, color: 'var(--syntax-string)' },
+  { tag: [tags.processingInstruction, tags.meta, tags.comment], color: 'var(--syntax-comment)' },
+  { tag: tags.keyword, color: 'var(--syntax-keyword)' },
+]));
 let diagramID = 0;
 const getScheme = () => (location.protocol === 'https:' ? 'wss:' : 'ws:');
 
@@ -52,7 +54,7 @@ export class Session {
   layout: Layout;
   private appearance = new Compartment();
   private onTheme = () => {
-    this.cm.dispatch({ effects: this.appearance.reconfigure(isDark() ? darkEditor : []) });
+    this.cm.dispatch({ effects: this.appearance.reconfigure(editorScheme()) });
     this.render();
   };
   private timer = 0;
@@ -110,7 +112,9 @@ export class Session {
           EditorState.lineSeparator.of('\n'),
           keymap.of(yUndoManagerKeymap),
           basicSetup,
-          this.appearance.of(isDark() ? darkEditor : []),
+          search({ top: true }),
+          this.appearance.of(editorScheme()),
+          markdownColors,
           markdown(),
           EditorView.lineWrapping,
           yCollab(this.text, this.provider.awareness, { undoManager: this.undo }),
@@ -183,13 +187,18 @@ export class Session {
     this.visual.hidden = mode === 'Source' && !split;
     this.panes.classList.toggle('split', split);
     this.tools.replaceChildren();
-    for (const m of modes)
-      this.tools.append(button(m, () => this.setMode(m), 'mode ' + (m === mode ? 'chosen' : '')));
+    for (const m of modes) {
+      const control = button(m, () => this.setMode(m), 'mode ' + (m === mode ? 'chosen' : ''));
+      control.setAttribute('aria-pressed', String(m === mode));
+      this.tools.append(control);
+    }
     const splitButton = button(
-      '◫  Split',
+      'Split',
       () => this.setSplit(),
       'mode split-button ' + (split ? 'chosen' : ''),
     );
+    splitButton.prepend(icon('split-horizontal'));
+    splitButton.setAttribute('aria-pressed', String(split));
     splitButton.title = 'Toggle synchronized source and rendered panes';
     this.tools.append(splitButton);
     this.render();
@@ -217,6 +226,8 @@ export class Session {
       if (block) {
         const tag = el('span', 'remote', typeof s.user?.name === 'string' ? s.user.name.split('@')[0] : 'Editor');
         tag.contentEditable = 'false';
+        if (typeof s.user?.color === 'string' && /^#[0-9a-f]{6}$/i.test(s.user.color))
+          tag.style.setProperty('--participant', s.user.color);
         const point=this.domAt(block,p.index);
         if(point){
           const range=document.createRange();range.setStart(...point);range.collapse(true);
@@ -317,10 +328,19 @@ export class Session {
     try {
       const { default: mermaid } = await import('mermaid');
       if (!node.isConnected) return;
+      const style = getComputedStyle(this.root);
+      const color = (name: string) => style.getPropertyValue(name).trim();
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: isDark() ? 'dark' : 'neutral',
+        htmlLabels: false,
+        theme: 'base',
+        themeVariables: {
+          darkMode: isDark(), fontFamily: style.fontFamily, background: color('--surface'),
+          primaryColor: color('--widget'), primaryTextColor: color('--ink'),
+          primaryBorderColor: color('--muted'), lineColor: color('--muted'),
+          secondaryColor: color('--code-bg'), tertiaryColor: color('--shell'),
+        },
         suppressErrorRendering: true,
       });
       const { svg } = await mermaid.render('diagram-' + ++diagramID, src);
@@ -343,19 +363,17 @@ export class Session {
       const options = el('div', 'classes');
       options.append(el('small', '', 'Heading classes'));
       const classes = [...new Set(parsed.blocks.flatMap((b) => b.classes ?? []))];
-      for (const c of classes)
-        options.append(
-          button(
-            '.' + c,
-            () => {
-              const list = this.layout.classes;
-              this.layout.classes = list.includes(c) ? list.filter((x) => x !== c) : [...list, c];
-              this.render();
-              this.callback();
-            },
-            'chip ' + (this.layout.classes.includes(c) ? 'selected' : ''),
-          ),
-        );
+      for (const c of classes) {
+        const selected = this.layout.classes.includes(c);
+        const chip = button('.' + c, () => {
+          const list = this.layout.classes;
+          this.layout.classes = list.includes(c) ? list.filter((x) => x !== c) : [...list, c];
+          this.render();
+          this.callback();
+        }, 'chip ' + (selected ? 'selected' : ''));
+        chip.setAttribute('aria-pressed', String(selected));
+        options.append(chip);
+      }
       this.visual.append(options);
       if (!parsed.columns.length)
         this.visual.append(
@@ -384,13 +402,12 @@ export class Session {
           ['Italic', '*'],
           ['Code', '`'],
         ]) {
-          const b = button(
-            label,
+          const b = iconButton(
+            label.toLowerCase(), label,
             () => {
               const r = this.currentSelection();
               this.replace(mark + s.slice(r.from, r.to) + mark);
             },
-            'quiet',
           );
           b.onmousedown = (e) => e.preventDefault();
           bar.append(b);

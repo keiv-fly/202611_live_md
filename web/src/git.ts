@@ -1,4 +1,4 @@
-import {api, button, dialog, el, report} from './dom';
+import {api, button, dialog, el, icon, iconButton, markdownIcon, report} from './dom';
 import './git.css';
 
 type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
@@ -31,7 +31,8 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     d.classList.add('git-dialog');
     const lines=el('pre','diff');
     for(const line of text.split('\n')){
-      const style=line.startsWith('+')?'added':line.startsWith('-')?'removed':line.startsWith('@@')?'hunk':'';
+      const style=line.startsWith('+++ ') || line.startsWith('--- ') ? 'diff-header' :
+        line.startsWith('+')?'added':line.startsWith('-')?'removed':line.startsWith('@@')?'hunk':'';
       lines.append(el('span',style,line+'\n'));
     }
     d.append(lines);
@@ -64,7 +65,7 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   const pull=button('Pull',()=>change('pull',{remote:status.remote}));
   const push=button('Push',()=>change('push',{remote:status.remote}));
   pull.disabled=push.disabled=!status.remote;
-  row.append(pull,push,button('History',history),button('Refresh',refresh));
+  row.append(pull,push,button('History',history),iconButton('refresh','Refresh',refresh));
   const switcher=button('Switch branch',async()=>{
     const options=await api<{branches:string[]}>('branches');
     const d=dialog('Switch branch');
@@ -80,7 +81,9 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     await git<Result>('commit',{message:message.value});
     sessionStorage.removeItem('git-message:'+scope+':'+status.branch);await refresh();
   },'primary');
-  panel.append(el('h3','',status.branch),switcher,remoteLabel);
+  const heading = el('h3', 'git-branch', status.branch);
+  heading.prepend(icon('git-branch'));
+  panel.append(heading,switcher,remoteLabel);
   if(isAdmin) {
     const configure=el('a','quiet','Configure remotes');
     const url = new URL('/settings', location.origin);
@@ -112,13 +115,16 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     panel.append(el('h4','sectionlabel',label+' · '+files.length));
     for(const path of files){
       const r=el('div','git-file');
-      r.append(button(path,()=>label==='Conflicts'?conflict(path):showDiff(path,staged),'git-path'));
-      const toggle=button(staged?'−':'+',()=>change(staged?'unstage':'stage',{path}));
+      const file = button(path,()=>label==='Conflicts'?conflict(path):showDiff(path,staged),'git-path');
+      file.prepend(path.endsWith('.md') ? markdownIcon() : icon('file-code'));
+      file.title = path;
+      r.append(file);
+      const toggle=iconButton(staged?'remove':'add',(staged?'Unstage ':'Stage ')+path,()=>change(staged?'unstage':'stage',{path}));
       if(!staged && path.endsWith('.md') && status.paired?.includes(path)){
-        const pair=button('＋₂',()=>change('stage_pair',{path}));
-        pair.title='Stage document and discussion';pair.setAttribute('aria-label',pair.title);r.append(pair);
+        const pair=iconButton('diff-multiple','Stage document and discussion',()=>change('stage_pair',{path}));
+        r.append(pair);
       }
-      toggle.title=staged?'Unstage '+path:'Stage '+path;toggle.setAttribute('aria-label',toggle.title);r.append(toggle);panel.append(r);
+      r.append(toggle);panel.append(r);
     }
   }
   if(!status.changes.length&&!status.staged.length&&!status.conflicts.length)panel.append(el('p','quiet','Working tree clean.'));

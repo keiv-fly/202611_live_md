@@ -1,3 +1,5 @@
+import '@vscode/codicons/dist/codicon.css';
+
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') {
   const node = document.createElement(tag);
   node.className = cls;
@@ -9,6 +11,23 @@ export function button(label: string, action: () => unknown, cls = '') {
   b.type = 'button';
   b.onclick = () => void Promise.resolve().then(action).catch(report);
   return b;
+}
+export function icon(name: string) {
+  const glyph = el('span', 'codicon codicon-' + name);
+  glyph.setAttribute('aria-hidden', 'true');
+  return glyph;
+}
+export function markdownIcon() {
+  const glyph = el('span', 'md-icon');
+  glyph.setAttribute('aria-hidden', 'true');
+  return glyph;
+}
+export function iconButton(name: string, label: string, action: () => unknown, cls = '') {
+  const control = button('', action, 'icon-button ' + cls);
+  control.append(icon(name));
+  control.title = label;
+  control.setAttribute('aria-label', label);
+  return control;
 }
 export function report(error: unknown) {
   const node = document.querySelector<HTMLElement>('#notice')!;
@@ -40,13 +59,24 @@ export async function api<T>(url: string, body?: unknown, method = 'POST'): Prom
 }
 export function dialog(title: string) {
   const d = el('dialog'), head = el('header');
-  const close = button('×',()=>d.close(),'close');
-  close.setAttribute('aria-label', 'Close');
+  const close = iconButton('close', 'Close', () => d.close());
+  d.setAttribute('aria-label', title);
   head.append(el('h2','',title),close);
   d.append(head);
   d.onclose = () => d.remove();
   document.body.append(d); d.showModal();
   return d;
+}
+export function confirmAction(title: string, message: string, action: string): Promise<boolean> {
+  const d = dialog(title);
+  const actions = el('div', 'delete-actions');
+  const cancel = button('Cancel', () => d.close(), 'secondary');
+  actions.append(cancel, button(action, () => d.close('confirmed'), 'primary'));
+  d.append(el('p', '', message), actions);
+  cancel.focus();
+  return new Promise(resolve => {
+    d.addEventListener('close', () => resolve(d.returnValue === 'confirmed'), { once: true });
+  });
 }
 export function ask(title:string, label:string, initial='', multiline=false): Promise<string | undefined> {
   const d = dialog(title), form = el('form'), field = multiline ? el('textarea') : el('input');
