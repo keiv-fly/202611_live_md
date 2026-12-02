@@ -198,6 +198,9 @@ function workspace(email: string, spaces:Space[], current:Space) {
     async () => {
       await api('logout', {});
       session?.dispose();
+      window.clearInterval(treeTimer);
+      window.removeEventListener('focus', refreshVisibleTree);
+      document.removeEventListener('visibilitychange', refreshVisibleTree);
       window.removeEventListener('keydown', keys);
       narrow.removeEventListener('change', resetTools);
       login();
@@ -213,11 +216,50 @@ function workspace(email: string, spaces:Space[], current:Space) {
   if (requestedBranch) setBranch(requestedBranch);
   else void api<{ default: string }>('branches').then(data => setBranch(data.default)).catch(report);
   branch.title = 'Open Source Control';
+  const expanded = new Set<string>();
+  let treeRequest = 0;
+  let appliedRequest = 0;
+  let treeLoaded = false;
+
   async function refreshFiles() {
-    const tree=await api<{files:string[];folders:string[]}>('files');
-    files=tree.files; folders=tree.folders;
+    const request = ++treeRequest;
+    const tree = await api<{files: string[]; folders: string[]}>('files');
+    if (!frame.isConnected || request < appliedRequest) return;
+    appliedRequest = request;
+    const initial = !treeLoaded;
+    treeLoaded = true;
+    if (!initial && samePaths(files, tree.files) && samePaths(folders, tree.folders)) return;
+    files = tree.files;
+    folders = tree.folders;
+    const available = new Set(files);
+    const currentTab = tabs[active];
+    const previousCount = tabs.length;
+    for (let i = tabs.length - 1; i >= 0; i--) {
+      if (!available.has(tabs[i].path)) tabs.splice(i, 1);
+    }
+    if (initial || (currentTab && !available.has(currentTab.path))) {
+      if (!initial) report(currentTab.path + ' was moved or removed.');
+      const redrawPanel = panel === 'Explorer' || panel === 'Comments';
+      if (tabs.length) {
+        const retained = tabs.indexOf(currentTab);
+        activate(retained >= 0 ? retained : Math.max(0, Math.min(active, tabs.length - 1)), redrawPanel);
+      } else if (initial && files.length) openFile(files[0]);
+      else activate(-1, redrawPanel);
+      return;
+    }
+    if (tabs.length !== previousCount) {
+      active = tabs.indexOf(currentTab);
+      save();
+      drawTabs();
+    }
+    if (panel === 'Explorer') await setPanel(panel);
   }
-  const expanded=new Set<string>();
+  function samePaths(before: string[], after: string[]) {
+    return before.length === after.length && before.every((path, i) => path === after[i]);
+  }
+  function refreshVisibleTree() {
+    if (!document.hidden) void refreshFiles().catch(report);
+  }
   async function newFolder(parent='') {
     const path=await ask('New folder','Folder path',parent ? parent+'/' : '');
     if (!path) return;
@@ -257,23 +299,8 @@ function workspace(email: string, spaces:Space[], current:Space) {
       `${path} and any discussions will be removed. Review and commit the deletion in Source Control.`, 'Delete file');
     if (!confirmed) return;
     const { warning } = await api<{ warning: string | null }>('file', { path }, 'DELETE');
-    await forgetFile(path);
+    await refreshFiles();
     if (warning) report(warning);
-  }
-  async function forgetFile(path: string) {
-    files = files.filter((file) => file !== path);
-    const currentTab = tabs[active];
-    for (let i = tabs.length - 1; i >= 0; i--) {
-      if (tabs[i].path === path) tabs.splice(i, 1);
-    }
-    if (currentTab?.path === path) {
-      activate(Math.min(active, tabs.length - 1));
-    } else {
-      active = tabs.indexOf(currentTab);
-      save();
-      drawTabs();
-      await setPanel(panel);
-    }
   }
   function openFile(path: string, mode?: Mode, line?: number) {
     for(let dir=path.split('/').slice(0,-1).join('/');dir;dir=dir.split('/').slice(0,-1).join('/'))expanded.add(dir);
@@ -320,7 +347,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
     });
     tabbar.append(iconButton('add', 'New file', newFile, 'new-tab'));
   }
-  function activate(i: number) {
+  function activate(i: number, redrawPanel = true) {
     session?.dispose();
     session = undefined;
     active = i;
@@ -333,7 +360,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       badge.textContent = 'Connecting…';
       session = new Session(tab.path, email, tab.layout, save, (s) => (badge.textContent = s));
       session.provider.on('closed', ({ code }) => {
-        if (code === 4404) void forgetFile(tab.path).catch(report);
+        if (code === 4404 && frame.isConnected) void refreshFiles().catch(report);
       });
       view.append(session.root);
     } else {
@@ -345,9 +372,10 @@ function workspace(email: string, spaces:Space[], current:Space) {
       );
       view.append(empty);
     }
-    void setPanel(panel).catch(report);
+    if (redrawPanel) void setPanel(panel).catch(report);
   }
   async function setPanel(p: Panel | null) {
+    const openingExplorer = p === 'Explorer' && panel !== p;
     panel = p;
     if (p && narrow.matches) setToolsOpen(true);
     const stamp = ++generation;
@@ -368,7 +396,8 @@ function workspace(email: string, spaces:Space[], current:Space) {
     head.append(el('h2', '', p));
     side.replaceChildren(head, box);
     if (p === 'Explorer') {
-      head.append(iconButton('new-file', 'New file', newFile), iconButton('new-folder', 'New folder', newFolder));
+      if (openingExplorer) void refreshFiles().catch(report);
+      head.append(iconButton('refresh', 'Refresh files', refreshFiles), iconButton('new-file', 'New file', newFile), iconButton('new-folder', 'New folder', newFolder));
       const header = el('div', 'sectionlabel', 'Workspace files');
       box.append(header);
       const parents=new Map<string,HTMLElement>([['',box]]);
@@ -376,7 +405,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
         const parts=path.split('/'), name=parts.pop()!;
         const details=el('details','tree-folder'),summary=el('summary','',name);
         details.open=expanded.has(path);
-        details.ontoggle=()=>{ if(details.open)expanded.add(path);else expanded.delete(path); };
+        details.ontoggle=()=>{ if(!details.isConnected)return; if(details.open)expanded.add(path);else expanded.delete(path); };
         summary.prepend(icon('chevron-right'));
         const children=el('div','tree-children');
         const actions = el('div', 'folder-actions');
@@ -398,7 +427,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
         row.append(item, remove);
         parents.get(parts.join('/'))?.append(row);
       }
-      if(!files.length && !folders.length)box.append(el('p','empty','Create a file or folder.'));
+      if(treeLoaded && !files.length && !folders.length)box.append(el('p','empty','Create a file or folder.'));
     } else if (p === 'Search') {
       const input = el('input');
       input.type = 'search';
@@ -438,7 +467,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
     } else if (p === 'Comments') {
       if (session) await comments(box, session);
       else box.append(el('p', 'empty', 'Open a file to see its discussions.'));
-    } else await gitPanel(box, setBranch, openFile, isAdmin);
+    } else {
+      const refresh = () => gitPanel(box, setBranch, openFile, isAdmin, refreshFiles);
+      head.append(iconButton('refresh', 'Refresh Git status', refresh));
+      await refresh();
+    }
   }
   function palette() {
     const d = dialog('Commands'),
@@ -521,15 +554,11 @@ function workspace(email: string, spaces:Space[], current:Space) {
     }
   }
   window.addEventListener('keydown', keys);
-  void refreshFiles()
-    .then(() => {
-      for (let i = tabs.length - 1; i >= 0; i--)
-        if (!files.includes(tabs[i].path)) tabs.splice(i, 1);
-      if (tabs.length) activate(Math.max(0, Math.min(active, tabs.length - 1)));
-      else if (files.length) openFile(files[0]);
-      else activate(-1);
-    })
-    .catch(report);
+  window.addEventListener('focus', refreshVisibleTree);
+  document.addEventListener('visibilitychange', refreshVisibleTree);
+  const treeTimer = window.setInterval(refreshVisibleTree, 15000);
+  void setPanel(panel).catch(report);
+  void refreshFiles().catch(report);
 }
 async function start() {
   const token = new URLSearchParams(location.hash.slice(1)).get('invite');

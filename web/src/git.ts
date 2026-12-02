@@ -4,14 +4,18 @@ import './git.css';
 type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
 type Result = {text:string; log?:string};
 const git=<T>(action:string, options:Record<string,unknown>={})=>api<T>('git',{action,...options});
-export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void,isAdmin:boolean){
+const statusRequests = new WeakMap<HTMLElement, symbol>();
+export async function gitPanel(container:HTMLElement, branch:(name:string)=>void, openFile:(path:string)=>void,isAdmin:boolean, refreshFiles:()=>Promise<void>){
   const scope=new URLSearchParams(location.search).get('workspace') || 'default';
   const remoteKey='git-remote:'+scope+':'+(new URLSearchParams(location.search).get('branch') || '');
+  const request = Symbol();
+  statusRequests.set(container, request);
   const status=await git<Status>('status',{remote:sessionStorage.getItem(remoteKey)});
+  if (!container.isConnected || statusRequests.get(container) !== request) return;
   branch(status.branch);
   const panel=el('section','git-panel');
   container.replaceChildren(panel);
-  const refresh=()=>gitPanel(container,branch,openFile,isAdmin);
+  const refresh=()=>gitPanel(container,branch,openFile,isAdmin,refreshFiles);
   const change=async(action:string,options:Record<string,unknown>={})=>{
     const showLog=(text:string)=>{
       const d=dialog('Git '+action+' error log');
@@ -22,7 +26,8 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     try { result=await git<Result>(action,options); }
     catch(error) { showLog(error instanceof Error ? error.message : String(error)); return; }
     if(result.log)showLog(result.text+'\n\n'+result.log);
-    await refresh();
+    if (action === 'pull' || action === 'push') await Promise.all([refresh(), refreshFiles()]);
+    else await refresh();
     if(result.text&&!result.log)report(result.text);
   };
   const showDiff=async(path:string,staged:boolean,revision?:string)=>{
@@ -65,7 +70,7 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   const pull=button('Pull',()=>change('pull',{remote:status.remote}));
   const push=button('Push',()=>change('push',{remote:status.remote}));
   pull.disabled=push.disabled=!status.remote;
-  row.append(pull,push,button('History',history),iconButton('refresh','Refresh',refresh));
+  row.append(pull,push,button('History',history));
   const switcher=button('Switch branch',async()=>{
     const options=await api<{branches:string[]}>('branches');
     const d=dialog('Switch branch');
