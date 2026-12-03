@@ -206,6 +206,7 @@ async fn main() -> anyhow::Result<()> {
                 .put(workspace::update)
                 .delete(workspace::delete),
         )
+        .route("/download", get(workspace::download))
         .route("/rename", post(workspace::rename))
         .route("/blob", get(workspace::blob))
         .route("/search", get(workspace::search))

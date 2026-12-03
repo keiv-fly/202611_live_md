@@ -94,9 +94,10 @@ fn safe_entry(repo: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(out)
 }
-fn list(repo: &Path, dir: &Path) -> Result<Vec<String>> {
+fn list_markdown(repo: &Path, dir: &Path) -> Result<Vec<String>> {
     let mut files = vec![];
     walk(repo, dir, &mut files, &mut Vec::new())?;
+    files.retain(|name| name.ends_with(".md"));
     files.sort();
     Ok(files)
 }
@@ -111,9 +112,9 @@ fn walk(repo: &Path, dir: &Path, files: &mut Vec<String>, folders: &mut Vec<Stri
         if ty.is_dir() {
             folders.push(p.strip_prefix(repo).unwrap().to_string_lossy().into_owned());
             walk(repo, &p, files, folders)?;
-        } else if ty.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md") {
+        } else if ty.is_file() {
             let name = p.strip_prefix(repo).unwrap().to_string_lossy().to_string();
-            if safe_path(repo, &name).is_ok() {
+            if safe_entry(repo, &name).is_ok() {
                 files.push(name)
             }
         }
@@ -196,7 +197,7 @@ pub fn init(db: &Connection, repo: &Path) -> Result<()> {
 fn reindex(db: &Connection, repo: &Path) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute("DELETE FROM search_index", [])?;
-    for path in list(repo, repo)? {
+    for path in list_markdown(repo, repo)? {
         if let Ok(source) = read_text(&repo.join(&path)) {
             index(&tx, &path, &source)?;
         }
@@ -315,6 +316,51 @@ pub async fn read(branches::Branch(app): branches::Branch, Query(q): Query<FileQ
         ))
     })
     .await
+}
+#[derive(Deserialize)]
+pub struct DownloadQuery {
+    path: String,
+    #[serde(default)]
+    preview: bool,
+}
+pub async fn download(
+    branches::Branch(app): branches::Branch,
+    Query(q): Query<DownloadQuery>,
+) -> Result<Response> {
+    let (file, size) = run(move || {
+        let _guard = app.workspace.lock().unwrap();
+        let path = safe_entry(&app.repo, &q.path)?;
+        let file = fs::File::open(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error(StatusCode::NOT_FOUND, "File not found".into())
+            } else {
+                error.into()
+            }
+        })?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::bad("Expected a regular file"));
+        }
+        if q.preview && meta.len() > MAX_DOC as u64 {
+            return Err(Error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "File exceeds the 4 MiB preview limit".into(),
+            ));
+        }
+        Ok((file, meta.len()))
+    })
+    .await?;
+    let stream = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_LENGTH, &size.to_string()),
+        ],
+        axum::body::Body::from_stream(stream),
+    )
+        .into_response())
 }
 pub async fn create(
     branches::Branch(app): branches::Branch,
@@ -552,7 +598,7 @@ pub async fn git(
         let result = git::execute(&app.repo, &app.data.join("indexes"), &user.email, req)
             .map_err(Error::conflict);
         if refresh && result.is_ok() {
-            let paths = list(&app.repo, &app.repo)?
+            let paths = list_markdown(&app.repo, &app.repo)?
                 .into_iter()
                 .collect::<BTreeSet<_>>();
             for (name, room) in rooms.iter_mut() {

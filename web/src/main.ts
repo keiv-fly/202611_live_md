@@ -1,3 +1,4 @@
+import { previewFile } from './file-preview';
 import { api, ask, button, confirmAction, dialog, el, icon, iconButton, markdownIcon, HttpError, report } from './dom';
 import { loadRust } from './model';
 import { Session, modes, type Layout, type Mode } from './editor';
@@ -134,6 +135,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
   const narrow = matchMedia('(max-width: 520px)');
   let active = stored.active ?? -1,
     files: string[] = [], folders:string[] = [],
+    preview: AbortController | undefined,
     session: Session | undefined,
     panel: Panel | null = narrow.matches ? null : 'Explorer',
     generation = 0;
@@ -181,7 +183,8 @@ function workspace(email: string, spaces:Space[], current:Space) {
     account,
   );
   branch.prepend(icon('git-branch'));
-  foot.append(branch, badge, el('span', 'grow'), el('span', '', 'Markdown'));
+  const fileType = el('span');
+  foot.append(branch, badge, el('span', 'grow'), fileType);
   frame.append(top, body, foot);
   body.append(rail, side, main);
   main.append(tabbar, view);
@@ -197,6 +200,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
     'sign-out', 'Sign out',
     async () => {
       await api('logout', {});
+      preview?.abort();
       session?.dispose();
       window.clearInterval(treeTimer);
       window.removeEventListener('focus', refreshVisibleTree);
@@ -243,7 +247,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       if (tabs.length) {
         const retained = tabs.indexOf(currentTab);
         activate(retained >= 0 ? retained : Math.max(0, Math.min(active, tabs.length - 1)), redrawPanel);
-      } else if (initial && files.length) openFile(files[0]);
+      } else if (initial && files.length) openFile(files.find(path => path.endsWith('.md')) ?? files[0]);
       else activate(-1, redrawPanel);
       return;
     }
@@ -326,14 +330,17 @@ function workspace(email: string, spaces:Space[], current:Space) {
       else opened.provider.once('sync', jump);
     }
   }
+  function fileIcon(path: string) {
+    return path.endsWith('.md') ? markdownIcon() : icon('file');
+  }
   function drawTabs() {
     tabbar.replaceChildren();
     tabs.forEach((t, i) => {
       const tab = el('span', 'tab ' + (i === active ? 'active' : ''));
       const name = button(t.path.split('/').pop()!, () => activate(i), 'tab-name');
       if (i === active) name.setAttribute('aria-current', 'page');
-      name.title = t.path + ' · ' + t.layout.mode;
-      name.prepend(markdownIcon());
+      name.title = t.path + ' · ' + (t.path.endsWith('.md') ? t.layout.mode : 'Preview');
+      name.prepend(fileIcon(t.path));
       const close = iconButton(
         'close', 'Close ' + t.path,
         () => {
@@ -350,13 +357,19 @@ function workspace(email: string, spaces:Space[], current:Space) {
   function activate(i: number, redrawPanel = true) {
     session?.dispose();
     session = undefined;
+    preview?.abort();
+    preview = undefined;
     active = i;
     save();
     drawTabs();
     view.replaceChildren();
     badge.textContent = current.name;
     const tab = tabs[i];
-    if (tab) {
+    fileType.textContent = tab ? (tab.path.endsWith('.md') ? 'Markdown' : 'Read-only preview') : '';
+    if (tab && !tab.path.endsWith('.md')) {
+      preview = new AbortController();
+      void previewFile(view, tab.path, preview.signal);
+    } else if (tab) {
       badge.textContent = 'Connecting…';
       session = new Session(tab.path, email, tab.layout, save, (s) => (badge.textContent = s));
       session.provider.on('closed', ({ code }) => {
@@ -367,7 +380,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       const empty = el('div', 'welcome');
       empty.append(
         mark(),
-        el('h1', '', 'Open a Markdown file'),
+        el('h1', '', 'Open a file'),
         button('Create file', newFile, 'primary'),
       );
       view.append(empty);
@@ -418,13 +431,13 @@ function workspace(email: string, spaces:Space[], current:Space) {
       }
       for(const path of files){
         const parts=path.split('/'), name=parts.pop()!;
-        const item=button(name,()=>openFile(path),'file '+(session?.path===path?'current':''));
-        item.prepend(markdownIcon());
+        const item=button(name,()=>openFile(path),'file '+(tabs[active]?.path===path?'current':''));
+        item.prepend(fileIcon(path));
         item.title=path;
-        if (session?.path === path) item.setAttribute('aria-current', 'page');
+        if (tabs[active]?.path === path) item.setAttribute('aria-current', 'page');
         const row = el('div', 'file-row');
-        const remove = iconButton('trash', 'Delete ' + path, () => deleteFile(path));
-        row.append(item, remove);
+        row.append(item);
+        if (path.endsWith('.md')) row.append(iconButton('trash', 'Delete ' + path, () => deleteFile(path)));
         parents.get(parts.join('/'))?.append(row);
       }
       if(treeLoaded && !files.length && !folders.length)box.append(el('p','empty','Create a file or folder.'));
@@ -466,7 +479,7 @@ function workspace(email: string, spaces:Space[], current:Space) {
       };
     } else if (p === 'Comments') {
       if (session) await comments(box, session);
-      else box.append(el('p', 'empty', 'Open a file to see its discussions.'));
+      else box.append(el('p', 'empty', 'Open a Markdown file to see its discussions.'));
     } else {
       const refresh = () => gitPanel(box, setBranch, openFile, isAdmin, refreshFiles);
       head.append(iconButton('refresh', 'Refresh Git status', refresh));
@@ -486,12 +499,14 @@ function workspace(email: string, spaces:Space[], current:Space) {
       ['Settings', openSettings],
       ['Change password', openSettings],
       ['Create Markdown file', newFile],
-      ['Rename current file', renameFile],
-      ...(path ? [['Delete current file', () => deleteFile(path)] as [string, () => unknown]] : []),
       ...(isAdmin ? [['Workspace admin', () => location.assign(settingsUrl('workspace'))] as [string, () => unknown]] : []),
-      ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
-      ['Toggle split panes', () => session?.setSplit()],
-      ['Copy selection as Markdown', () => session?.copy()],
+      ...(path ? [
+        ['Rename current file', renameFile],
+        ['Delete current file', () => deleteFile(path)],
+        ...modes.map((m) => ['View: ' + m, () => session?.setMode(m)] as [string, () => unknown]),
+        ['Toggle split panes', () => session?.setSplit()],
+        ['Copy selection as Markdown', () => session?.copy()],
+      ] as [string, () => unknown][] : []),
       ...Object.keys(icons).map((p) => [p, () => setPanel(p as Panel)] as [string, () => unknown]),
       ...files.map((p) => [p, () => openFile(p)] as [string, () => unknown]),
     ];

@@ -280,3 +280,9 @@ dialog .primary { justify-self: end; }
   .viewtools { padding-inline: 4px; }
   .mode { padding-inline: 5px; }
 }
+
+.file-preview { flex: 1; min-height: 0; overflow: auto; padding: 0 12px; }
+.file-preview pre { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-preview img { max-width: 100%; height: auto; }
+.file-preview:has(iframe) { padding: 0; }
+.file-preview iframe { display: block; width: 100%; height: 100%; border: 0; background: white; }

@@ -40,13 +40,16 @@ let noticeTimer = 0;
 export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
-export async function api<T>(url: string, body?: unknown, method = 'POST'): Promise<T> {
+export function apiUrl(url: string) {
   const endpoint = new URL('/api/'+url,location.origin);
   for(const key of ['branch','workspace']){
     const value=new URLSearchParams(location.search).get(key);
     if(value)endpoint.searchParams.set(key,value);
   }
-  const response = await fetch(endpoint, body === undefined ? {} : {
+  return endpoint;
+}
+export async function api<T>(url: string, body?: unknown, method = 'POST'): Promise<T> {
+  const response = await fetch(apiUrl(url), body === undefined ? {} : {
     method, headers: {'Content-Type':'application/json'}, body:JSON.stringify(body)
   });
   const raw = await response.text();

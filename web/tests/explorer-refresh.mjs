@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -124,7 +124,32 @@ try {
   await file('pulled.md').waitFor();
   assert.ok(await editor.evaluate(node => node.isConnected));
   assert.ok(await page.evaluate(() => window.testDocument === document));
-  console.log('Explorer refresh, Git status refresh, and editor preservation passed');
+  await mkdir(join(repo, 'research'));
+  await writeFile(join(repo, 'research/Report #1.HTML'), '<h1>Research findings</h1>');
+  await writeFile(join(repo, 'research/LICENSE'), 'Research license');
+  const binary = Buffer.from([0, 255, 7, 42]);
+  await writeFile(join(repo, 'research/sample.unknown'), binary);
+  await writeFile(join(repo, 'research/large.dat'), Buffer.alloc(4 * 1024 * 1024 + 1));
+  await button('Refresh files').click();
+  await page.locator('summary').filter({ hasText: 'research' }).click();
+  await file('research/Report #1.HTML').click();
+  await page.frameLocator('iframe').getByRole('heading', {name: 'Research findings'}).waitFor();
+  assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
+  await file('research/LICENSE').click();
+  await page.getByText('Research license', {exact: true}).waitFor();
+  await file('research/sample.unknown').click();
+  await page.getByText('Binary file. Download it to open it.').waitFor();
+  const link = page.getByRole('link', {name: 'Download'});
+  const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
+  assert.equal(download.suggestedFilename(), 'sample.unknown');
+  assert.deepEqual(await readFile(await download.path()), binary);
+  await file('research/large.dat').click();
+  await page.getByText(/exceeds the 4 MiB preview limit/).waitFor();
+  assert.equal((await request.get(await link.getAttribute('href'))).headers()['content-length'], '4194305');
+  for (const path of ['.git/config', '../outside', 'research']) {
+    assert.equal((await request.get(origin + '/api/download', {params: {path}})).status(), 400);
+  }
+  console.log('Explorer refresh, editor preservation, mixed-file previews and downloads passed');
 } finally {
   await browser?.close();
   server.kill();
