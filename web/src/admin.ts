@@ -81,7 +81,7 @@ function memberSettings(owner:string) {
   for(const value of ['Contributor','Admin'])role.append(new Option(value,value));
   roleLabel.append(role);
   form.append(label,roleLabel,add,send);
-  const hint = el('p', 'login-note', 'Added members can request a sign-in code. Send an invitation to email them a sign-in link.');
+  const hint = el('p', 'login-note', 'Assign role grants access without emailing the member. Choose Send invitation to email them.');
   const feedback = el('p', 'admin-feedback');
   feedback.setAttribute('role', 'status');
   const directory = el('div', 'directory');
@@ -111,6 +111,7 @@ function memberSettings(owner:string) {
     for (const address of members) {
       const isOwner = address === owner;
       team.append(row(address, isOwner ? 'Global admin · Admin' : roles[address], isOwner ? [] : [
+        button('Send invitation', () => mutate('invite', address, 'Invitation sent to ' + address + '.', false, roles[address]), 'admin-action'),
         button(roles[address]==='Admin'?'Make Contributor':'Make Admin',()=>mutate('admin/members/add', address, 'Role updated.',false,roles[address]==='Admin'?'Contributor':'Admin'),'admin-action'),
         button('Remove', async () => {
           if (await confirmAction('Remove member?', 'Remove ' + address + ' from this workspace?', 'Remove'))
@@ -169,7 +170,7 @@ function memberSettings(owner:string) {
     if (event.submitter === send)
       void mutate('invite', address, 'Invitation sent to ' + address + '.', true);
     else
-      void mutate('admin/members/add', address, address + ' can now sign in using an email code.', true);
+      void mutate('admin/members/add', address, 'Role assigned to ' + address + '. Choose Send invitation to email them.', true);
   };
   void load();
   return panel;

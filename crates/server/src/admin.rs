@@ -73,8 +73,19 @@ pub async fn invite(
     let role = req.role()?.to_owned();
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
+        if email == app.admin.owner {
+            return Err(Error::conflict("The workspace owner already has access"));
+        }
         if spaces::role(&app.identity_db.lock().unwrap(), &app.space, &email)?.is_some() {
-            return Err(Error::conflict("This person is already a member"));
+            app.mail.deliver(
+                &email,
+                "Invitation to Live Markdown",
+                &format!(
+                    "You have access to this Live Markdown workspace. Open {}/?workspace={} and sign in as {email}. For your first sign-in, choose “Sign in with an email code”.",
+                    app.origin, app.space
+                ),
+            )?;
+            return Ok(Json(json!({"ok":true})));
         }
         let token = Uuid::new_v4().simple().to_string();
         app.mail.deliver(&email, "Invitation to Live Markdown",

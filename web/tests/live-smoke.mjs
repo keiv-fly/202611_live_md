@@ -176,6 +176,15 @@ try {
   assert.equal((await scoped('branches',bCookie)).status,403);
   assert.equal((await scoped('files',bCookie)).status,403);
   assert.equal((await scoped('admin/members/add',aCookie,{email:guest,role:'Admin'})).status,200);
+  for (const body of [{email:guest}, {email:guest, role:'Contributor'}]) {
+    const offset = log.length;
+    assert.equal((await scoped('invite', aCookie, body)).status, 200);
+    await until(() => log.slice(offset).includes(origin + '/?workspace=' + id), 'member invitation email');
+    assert.ok(log.slice(offset).includes('To: ' + guest));
+  }
+  const memberDirectory = await (await scoped('admin/users', aCookie)).json();
+  assert.equal(memberDirectory.roles[guest], 'Admin');
+  assert.deepEqual(memberDirectory.invitations, []);
   assert.equal((await scoped('admin/members/add',bCookie,{email:direct,role:'Admin'})).status,403);
   assert.equal((await scoped('file?path=Smoke.md',bCookie)).status,404);
   assert.equal((await scoped('admin/remotes',bCookie,remote)).status,200);
