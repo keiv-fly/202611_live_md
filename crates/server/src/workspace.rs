@@ -298,6 +298,7 @@ pub async fn folder(
 pub fn auto_stage(app: &App, email: &str, path: &str) {
     let req = git::GitRequest {
         action: "auto_stage".into(),
+        source_branch: None,
         path: Some(path.into()),
         remote: None,
         message: None,
@@ -594,7 +595,7 @@ pub async fn git(
                 repair(&app, path)?;
             }
         }
-        let refresh = req.action == "pull";
+        let refresh = matches!(req.action.as_str(), "pull" | "merge");
         let result = git::execute(&app.repo, &app.data.join("indexes"), &user.email, req)
             .map_err(Error::conflict);
         if refresh && result.is_ok() {

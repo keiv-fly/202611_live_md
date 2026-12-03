@@ -1,4 +1,5 @@
 import {api, button, dialog, el, icon, iconButton, markdownIcon, report} from './dom';
+import {commitGraph, type GitGraph} from './git-graph';
 import './git.css';
 
 type Status = {branch:string; changes:string[]; staged:string[]; conflicts:string[]; paired?:string[]; remotes:string[]; remote:string; ahead:number|null; behind:number|null; stale:boolean};
@@ -10,7 +11,7 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   const remoteKey='git-remote:'+scope+':'+(new URLSearchParams(location.search).get('branch') || '');
   const request = Symbol();
   statusRequests.set(container, request);
-  const status=await git<Status>('status',{remote:sessionStorage.getItem(remoteKey)});
+  const [status, graph]=await Promise.all([git<Status>('status',{remote:sessionStorage.getItem(remoteKey)}), git<GitGraph>('graph')]);
   if (!container.isConnected || statusRequests.get(container) !== request) return;
   branch(status.branch);
   const panel=el('section','git-panel');
@@ -26,7 +27,7 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     try { result=await git<Result>(action,options); }
     catch(error) { showLog(error instanceof Error ? error.message : String(error)); return; }
     if(result.log)showLog(result.text+'\n\n'+result.log);
-    if (action === 'pull' || action === 'push') await Promise.all([refresh(), refreshFiles()]);
+    if (action === 'pull' || action === 'push' || action === 'merge') await Promise.all([refresh(), refreshFiles()]);
     else await refresh();
     if(result.text&&!result.log)report(result.text);
   };
@@ -41,16 +42,6 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
       lines.append(el('span',style,line+'\n'));
     }
     d.append(lines);
-  };
-  const history=async()=>{
-    const {text}=await git<Result>('history');
-    const d=dialog('Commit history');
-    d.classList.add('git-dialog');
-    for(const line of text.split('\n')){
-      const match=/^([0-9a-f]{40}) (.*)$/.exec(line);
-      if(match)d.append(button(match[1].slice(0,7)+' · '+match[2],()=>showDiff('',false,match[1]),'git-history'));
-      else if(line.trim())d.append(el('div','git-history-path',line));
-    }
   };
   const row=el('div','git-actions');
   const remoteLabel=el('label','','Remote');
@@ -70,7 +61,43 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
   const pull=button('Pull',()=>change('pull',{remote:status.remote}));
   const push=button('Push',()=>change('push',{remote:status.remote}));
   pull.disabled=push.disabled=!status.remote;
-  row.append(pull,push,button('History',history));
+  const sources=graph.branches.filter(name=>name!==status.branch);
+  const merge=button('Merge branch…',()=>{
+    const d=dialog('Merge into '+status.branch);
+    const label=el('label','','Source branch');
+    const source=el('select');
+    for(const name of sources)source.append(new Option(name,name));
+    label.append(source);
+    d.append(label,button('Merge',()=>{d.close();return change('merge',{source_branch:source.value});},'primary'));
+  });
+  merge.disabled=!sources.length;
+  row.append(pull,push,merge);
+  const commands=el('details','git-commands');
+  commands.append(el('summary','','Git commands'));
+  const form=el('form');
+  const input=el('input');
+  input.setAttribute('aria-label','Git command');
+  input.placeholder='git pull';
+  input.autocomplete='off';
+  const run=el('button','','Run');
+  run.type='submit';
+  form.append(input,run);
+  commands.append(form,el('small','quiet','git pull [remote] · git push [remote] · git merge <local-branch>'));
+  form.onsubmit=event=>{
+    event.preventDefault();
+    const [program,action,arg,...extra]=input.value.trim().split(/\s+/);
+    if(program!=='git' || extra.length || !['pull','push','merge'].includes(action)) {
+      report('Use git pull [remote], git push [remote], or git merge <local-branch>.');
+      return;
+    }
+    const options=action==='merge'?{source_branch:arg}:{remote:arg??status.remote};
+    if(action==='merge' ? !sources.includes(arg) : !status.remotes.includes(options.remote!)){
+      report(action==='merge'?'Choose another local branch.':'Choose a configured remote.');
+      return;
+    }
+    run.disabled=true;
+    void change(action,options).catch(report).finally(()=>{run.disabled=false;});
+  };
   const switcher=button('Switch branch',async()=>{
     const options=await api<{branches:string[]}>('branches');
     const d=dialog('Switch branch');
@@ -98,7 +125,7 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     panel.append(configure);
   } else if(!status.remotes.length)panel.append(el('small','quiet','Ask the workspace admin to add a remote in Settings.'));
   if(status.ahead!==null)panel.append(el('small','quiet',status.ahead+' ahead · '+status.behind+' behind'));
-  panel.append(row,message,submit);
+  panel.append(row,commands,message,submit);
   if(status.stale)panel.append(el('p','quiet','The branch advanced. Unstage and review your snapshot.'));
   const conflict=async(path:string)=>{
     const versions=await git<Record<string,string|null>>('conflict',{path});
@@ -133,4 +160,5 @@ export async function gitPanel(container:HTMLElement, branch:(name:string)=>void
     }
   }
   if(!status.changes.length&&!status.staged.length&&!status.conflicts.length)panel.append(el('p','quiet','Working tree clean.'));
+  panel.append(commitGraph(graph.commits,id=>showDiff('',false,id)));
 }

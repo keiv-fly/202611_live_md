@@ -17,6 +17,18 @@ Open http://127.0.0.1:3000, choose **Sign in with an email code**, and enter the
 
 Switch workspaces using the toolbar. In Explorer, use the **New folder** or **New file** icon at the root or inside a folder. New folders are tracked in Git even while empty. To remove a document and its discussions, hover over or focus the file row, select its trash icon, and confirm. Saved edits, discussions, renames, and deletions are automatically staged in the editor’s private staging index. Review the staged changes in **Source Control**, enter a message, and select **Commit staged changes**. Push is a separate action. During a merge, review and stage the resolved files manually.
 
+**Source Control → Commit graph** displays up to 100 commits across local and remote-tracking branches. Select a commit to inspect its changed-file summary and patch. Merge commits show changes relative to their first parent.
+
+Use the buttons or type one of these commands under **Git commands**. Each sends a structured request to `POST /api/git` in the active workspace and branch.
+
+| Command | Request fields | Effect |
+| --- | --- | --- |
+| `git pull [remote]` | `action: "pull"`, optional `remote` | Fetch the configured upstream branch (or the same branch name on the selected remote), then fast-forward or merge into the active branch. |
+| `git merge <local-branch>` | `action: "merge"`, required `source_branch` | Merge the tip of an existing local branch into the active branch. |
+| `git push [remote]` | `action: "push"`, optional `remote` | Publish the active tip to its destination branch. An existing remote tip must be an ancestor of the new tip. |
+
+Omitting the remote in the command box uses the panel selection. Commit or unstage your snapshot before pulling or merging. If a push encounters divergent history, pull, resolve and stage any conflicts, commit the merge if needed, then push again. The command box accepts only the listed forms. To enforce the same history policy on other Git clients, protect the destination branch against force pushes and deletion at the remote.
+
 Click the moon or sun button on the sign-in screen or workspace toolbar to switch between light and dark. The browser remembers your choice.
 
 ## Production deployment on olsi.cc

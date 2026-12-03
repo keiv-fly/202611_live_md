@@ -18,3 +18,13 @@
 .diff .hunk { color: var(--link); }
 .git-history { display: block; width: 100%; text-align: left; }
 .git-history-path { padding-left: 1rem; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.commit-graph { min-width: 0; border-top: 1px solid var(--frame); padding-top: 6px; }
+.commit-graph summary { cursor: pointer; }
+.commit-graph ol { list-style: none; margin: 4px 0 0; padding: 0; }
+.commit-graph .graph-row { display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; padding: 0 2px; text-align: left; background: transparent; }
+.graph-row svg { flex: none; }
+.graph-text, .graph-text > * { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.graph-text small { color: var(--muted); }
+.graph-row:hover, .graph-row:focus-visible { background: var(--hover); }
+.git-commands form { display: flex; gap: 4px; padding: 4px 0; }
+.git-commands input { flex: 1; min-width: 0; font-family: var(--mono); }

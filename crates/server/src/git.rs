@@ -9,6 +9,7 @@ use std::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GitRequest {
     pub action: String,
     pub path: Option<String>,
@@ -16,6 +17,7 @@ pub struct GitRequest {
     pub message: Option<String>,
     pub revision: Option<String>,
     pub remote: Option<String>,
+    pub source_branch: Option<String>,
 }
 
 struct Git<'a> {
@@ -142,6 +144,9 @@ impl Git<'_> {
         } else {
             (local_ref, format!("refs/remotes/{remote}/{branch}"))
         };
+        if !status && (branch.is_empty() || !source.starts_with("refs/heads/")) {
+            return Err("Synchronization requires a local branch and a remote branch".into());
+        }
         Ok(RemoteTarget {
             remotes,
             remote,
@@ -248,6 +253,7 @@ pub fn stage_deletion(
         staged: None,
         message: None,
         revision: None,
+        source_branch: None,
         remote: None,
     };
     execute_inner(repo, index_dir, user_email, req, paths).map(|_| ())
@@ -280,6 +286,16 @@ fn execute_inner(
         write(&base_file, &head)?;
         base = head.clone();
     }
+    if matches!(req.action.as_str(), "pull" | "push" | "merge")
+        && (req.path.is_some()
+            || req.staged.is_some()
+            || req.revision.is_some()
+            || req.message.is_some()
+            || (req.action == "merge" && req.remote.is_some())
+            || (req.action != "merge" && req.source_branch.is_some()))
+    {
+        return Err("Unexpected parameter for Git synchronization".into());
+    }
     let path = req.path.as_deref().unwrap_or("");
     if !path.is_empty() && !valid_path(path) {
         return Err("Invalid document path".into());
@@ -290,7 +306,7 @@ fn execute_inner(
         && fs::read_to_string(&owner_file).unwrap_or_default() != user_email
         && matches!(
             req.action.as_str(),
-            "stage" | "stage_pair" | "unstage" | "commit" | "pull"
+            "stage" | "stage_pair" | "unstage" | "commit" | "pull" | "merge" | "push"
         )
     {
         return Err("Another member is resolving a merge".into());
@@ -375,7 +391,16 @@ fn execute_inner(
                 if rev.len() != 40 || !rev.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("Invalid revision".into());
                 }
-                args = vec!["show", "--format=", "--no-ext-diff", "--no-textconv", rev];
+                args = vec![
+                    "show",
+                    "--format=",
+                    "--diff-merges=first-parent",
+                    "--stat",
+                    "--patch",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    rev,
+                ];
             } else if req.staged == Some(true) {
                 args.extend(["--cached", &base])
             }
@@ -451,12 +476,59 @@ fn execute_inner(
             oid
         }
         "history" => git.run(&["log", "-100", "--format=%H %as %an %s", "--name-only"])?,
+        "graph" => {
+            let log = git.run(&[
+                "log",
+                "--topo-order",
+                "-100",
+                "-z",
+                "--format=%H%x00%P%x00%s%x00%an%x00%as%x00%D",
+                "--decorate=short",
+                "HEAD",
+                "--branches",
+                "--remotes",
+                "--",
+            ])?;
+            let fields: Vec<_> = log.split_terminator('\0').collect();
+            let commits: Vec<_> = fields
+                .chunks_exact(6)
+                .map(|row| {
+                    json!({
+                        "id":row[0], "parents":row[1].split_whitespace().collect::<Vec<_>>(),
+                        "subject":row[2], "author":row[3], "date":row[4], "refs":row[5]
+                    })
+                })
+                .collect();
+            let refs = git.run(&[
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)",
+                "refs/heads/",
+            ])?;
+            return Ok(json!({"commits":commits,"branches":refs.lines().collect::<Vec<_>>()}));
+        }
         "push" => {
             let target = git.remote_target(req.remote.as_deref(), false)?;
+            if merging {
+                return Err("Resolve and commit the current merge before pushing".into());
+            }
+            if git
+                .run(&[
+                    "config",
+                    "--bool",
+                    "--get",
+                    &format!("remote.{}.mirror", target.remote),
+                ])
+                .is_ok_and(|value| value.trim() == "true")
+            {
+                return Err("Mirror pushes are disabled".into());
+            }
             git.transfer(
                 &target.remote,
                 &[
                     "push",
+                    "--no-force",
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
                     "--set-upstream",
                     "--",
                     &target.remote,
@@ -464,18 +536,48 @@ fn execute_inner(
                 ],
             )?
         }
-        "pull" => {
+        "pull" | "merge" => {
             if merging {
                 return Err("Resolve the current merge first".into());
             }
             if base != head || git.run(&["diff", "--cached", "--quiet", &base]).is_err() {
-                return Err("Commit or unstage your snapshot before pulling".into());
+                return Err("Commit or unstage your snapshot before merging".into());
             }
-            let target = git.remote_target(req.remote.as_deref(), false)?;
-            git.transfer(
-                &target.remote,
-                &["fetch", "--", &target.remote, &target.source],
-            )?;
+            let incoming = if req.action == "pull" {
+                let target = git.remote_target(req.remote.as_deref(), false)?;
+                let tracking = format!(
+                    "refs/remotes/{}/{}",
+                    target.remote,
+                    target
+                        .source
+                        .strip_prefix("refs/heads/")
+                        .ok_or("Invalid upstream branch")?
+                );
+                let refspec = format!("{}:{tracking}", target.source);
+                git.transfer(
+                    &target.remote,
+                    &[
+                        "fetch",
+                        "--no-tags",
+                        "--no-prune",
+                        "--no-recurse-submodules",
+                        "--refmap=",
+                        "--",
+                        &target.remote,
+                        &refspec,
+                    ],
+                )?;
+                git.run(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?
+            } else {
+                let branch = req
+                    .source_branch
+                    .as_deref()
+                    .ok_or("Choose a local source branch")?;
+                let reference = format!("refs/heads/{branch}");
+                git.run(&["check-ref-format", &reference])?;
+                git.run(&["show-ref", "--verify", "--hash", &reference])
+                    .map_err(|_| "Unknown local source branch")?
+            };
             write(&owner_file, user_email)?;
             let name = format!("user.name={user_email}");
             let email = format!("user.email={user_email}");
@@ -488,7 +590,11 @@ fn execute_inner(
                 "merge.conflictStyle=diff3",
                 "merge",
                 "--no-edit",
-                "FETCH_HEAD",
+                "--ff",
+                "--no-squash",
+                "--commit",
+                "--",
+                incoming.trim(),
             ]);
             let out = match merged {
                 Err(log) if git.run(&["rev-parse", "--verify", "MERGE_HEAD"]).is_ok() => {
@@ -694,9 +800,10 @@ mod tests {
                 GitRequest {
                     action: action.into(),
                     path: path.map(str::to_owned),
-                    message: Some("Review".into()),
+                    message: (action == "commit").then(|| "Review".into()),
                     staged: None,
                     revision: None,
+                    source_branch: None,
                     remote: Some("review".into()),
                 },
             )
@@ -716,6 +823,21 @@ mod tests {
             (status["ahead"].as_u64(), status["behind"].as_u64()),
             (Some(1), Some(1))
         );
+        let sync = |request: Value| {
+            execute(
+                &repo,
+                &tmp.join("indexes"),
+                "editor@example.test",
+                serde_json::from_value(request).unwrap(),
+            )
+        };
+        let remote_tip = run(&other, &["rev-parse", "HEAD"]);
+        assert!(sync(json!({"action":"push","remote":"review"})).is_err());
+        assert_eq!(run(&tmp.join("review"), &["rev-parse", "main"]), remote_tip);
+        assert!(
+            serde_json::from_value::<GitRequest>(json!({"action":"push","force":true})).is_err()
+        );
+        assert!(sync(json!({"action":"merge","source_branch":"HEAD~1"})).is_err());
         let pull = app("pull", None);
         assert!(pull["log"].as_str().unwrap().contains("policy.md"));
         assert_eq!(app("status", None)["conflicts"], json!(["policy.md"]));
@@ -738,6 +860,24 @@ mod tests {
                 .count(),
             3
         );
+        let parent = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["switch", "-c", "edits"]);
+        run(&repo, &["commit", "--allow-empty", "-m", "Branch edit"]);
+        let incoming = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["switch", "main"]);
+        run(&repo, &["commit", "--allow-empty", "-m", "Parallel edit"]);
+        let current = run(&repo, &["rev-parse", "HEAD"]);
+        sync(json!({"action":"merge","source_branch":"edits"})).unwrap();
+        let graph = sync(json!({"action":"graph"})).unwrap();
+        let tip = &graph["commits"][0];
+        assert_eq!(tip["parents"], json!([current.trim(), incoming.trim()]));
+        assert!(tip["refs"].as_str().unwrap().contains("main"));
+        assert!(graph["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == parent.trim()));
+        assert_eq!(run(&repo, &["rev-parse", "edits"]), incoming);
         run(&repo, &["remote", "set-url", "review", "../missing-remote"]);
         for action in ["pull", "push"] {
             let request =
@@ -787,6 +927,7 @@ mod tests {
                     staged: None,
                     message: msg.map(str::to_owned),
                     revision: None,
+                    source_branch: None,
                     remote: None,
                 },
             )
