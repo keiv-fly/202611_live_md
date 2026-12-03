@@ -110,14 +110,17 @@ function memberSettings(owner:string) {
     const team = section('Members', members.length);
     for (const address of members) {
       const isOwner = address === owner;
-      team.append(row(address, isOwner ? 'Global admin · Admin' : roles[address], isOwner ? [] : [
+      const actions = [
         button('Send invitation', () => mutate('invite', address, 'Invitation sent to ' + address + '.', false, roles[address]), 'admin-action'),
+      ];
+      if (!isOwner) actions.push(
         button(roles[address]==='Admin'?'Make Contributor':'Make Admin',()=>mutate('admin/members/add', address, 'Role updated.',false,roles[address]==='Admin'?'Contributor':'Admin'),'admin-action'),
         button('Remove', async () => {
           if (await confirmAction('Remove member?', 'Remove ' + address + ' from this workspace?', 'Remove'))
             return mutate('admin/members/remove', address, 'Access removed for ' + address + '.');
         }, 'admin-action danger'),
-      ]));
+      );
+      team.append(row(address, isOwner ? 'Global admin · Admin' : roles[address], actions));
     }
     const pending = section('Invitations', invitations.length);
     if (!invitations.length) pending.append(el('p', 'empty', 'No outstanding invitations.'));

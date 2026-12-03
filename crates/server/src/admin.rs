@@ -73,9 +73,6 @@ pub async fn invite(
     let role = req.role()?.to_owned();
     run(move || {
         let _guard = app.admin.changes.lock().unwrap();
-        if email == app.admin.owner {
-            return Err(Error::conflict("The workspace owner already has access"));
-        }
         if spaces::role(&app.identity_db.lock().unwrap(), &app.space, &email)?.is_some() {
             app.mail.deliver(
                 &email,

@@ -100,7 +100,12 @@ try {
   assert.equal((await (await request('me', aCookie)).json()).isAdmin, true);
   assert.equal((await request('admin/users', '')).status, 401);
   assert.equal((await request('admin/members/remove', aCookie, {email:owner})).status, 409);
-  assert.equal((await request('invite', aCookie, {email:owner})).status, 409);
+  const ownerMailOffset = log.length;
+  assert.equal((await request('invite', aCookie, {email:owner})).status, 200);
+  await until(() => log.slice(ownerMailOffset).includes('Invitation to Live Markdown'), 'owner test invitation');
+  assert.ok(log.slice(ownerMailOffset).includes('To: ' + owner));
+  assert.ok(log.slice(ownerMailOffset).includes(origin + '/?workspace=default'));
+  assert.ok(!log.slice(ownerMailOffset).includes('#invite='));
   assert.deepEqual(await directory(), { members:[owner], roles:{[owner]:"Admin"}, invitations:[] });
   const direct = 'added@example.test';
   assert.equal((await request('admin/members/add',aCookie,{email:direct})).status,200);
