@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 app_root=/opt/live-md
 env_file=/etc/live-md/production.env
 caddy_config=/etc/caddy/Caddyfile
-caddy_site=/etc/caddy/live-md.caddy
+caddy_site=/etc/caddy/md.olsi.cc.caddy
+legacy_site=/etc/caddy/live-md.caddy
 unit_file=/etc/systemd/system/live-md.service
 origin=https://md.olsi.cc
 
@@ -59,7 +60,14 @@ chmod -R a+rX "$release/web"
 
 backup=$(mktemp -d "$app_root/config-backup-XXXXXX")
 cp -a "$caddy_config" "$backup/Caddyfile"
-[[ ! -e "$caddy_site" ]] || cp -a "$caddy_site" "$backup/live-md.caddy"
+if [[ -e "$caddy_site" || -L "$caddy_site" ]]; then
+    if [[ -L "$caddy_site" || ! -f "$caddy_site" ]] ||
+        [[ $(head -n 1 "$caddy_site") != '# Managed by Live Markdown for md.olsi.cc only.' ]]; then
+        echo "Refusing to overwrite unmanaged $caddy_site" >&2
+        exit 1
+    fi
+    cp -a "$caddy_site" "$backup/md.olsi.cc.caddy"
+fi
 [[ ! -e "$unit_file" ]] || cp -a "$unit_file" "$backup/live-md.service"
 previous=$(readlink "$app_root/current" || true)
 was_active=$(systemctl is-active live-md || true)
@@ -79,7 +87,10 @@ rollback() {
     if (( caddy_changed )); then
         cp -a "$backup/Caddyfile" "$caddy_config"
         if [[ -e "$backup/live-md.caddy" ]]; then
-            cp -a "$backup/live-md.caddy" "$caddy_site"
+            cp -a "$backup/live-md.caddy" "$legacy_site"
+        fi
+        if [[ -e "$backup/md.olsi.cc.caddy" ]]; then
+            cp -a "$backup/md.olsi.cc.caddy" "$caddy_site"
         else
             rm -f "$caddy_site"
         fi
@@ -103,6 +114,25 @@ trap rollback EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Older installs put both hosts in the same import. Only remove the exact
+# historical trailing block. Keep all preceding bytes and file permissions.
+if [[ ! -e "$caddy_site" && -f "$legacy_site" ]] &&
+    grep -Fxq "import $legacy_site" "$caddy_config" &&
+    grep -Eq '^[[:space:]]*md\.olsi\.cc[[:space:]]*\{' "$legacy_site"; then
+    cat >"$backup/old-md-block" <<'EOF'
+md.olsi.cc {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:4327
+}
+EOF
+    if [[ -L "$legacy_site" ]] || ! tail -n 4 "$legacy_site" | cmp -s - "$backup/old-md-block"; then
+        echo "Unexpected md.olsi.cc block in $legacy_site. Separate that host before deploying." >&2
+        exit 1
+    fi
+    cp -a "$legacy_site" "$backup/live-md.caddy"
+    caddy_changed=1
+    truncate -s "-$(stat -c %s "$backup/old-md-block")" "$legacy_site"
+fi
 caddy_changed=1
 install -m 0644 deploy/live-md.caddy "$caddy_site"
 if ! grep -Fxq "import $caddy_site" "$caddy_config"; then

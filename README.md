@@ -31,9 +31,9 @@ Omitting the remote in the command box uses the panel selection. Commit or unsta
 
 Click the moon or sun button on the sign-in screen or workspace toolbar to switch between light and dark. The browser remembers your choice.
 
-## Production deployment on olsi.cc
+## Production deployment on md.olsi.cc
 
-Point `olsi.cc` and `md.olsi.cc` at the Caddy host. From a checkout on that host, build as your regular SSH user and run the installer as root.
+Point `md.olsi.cc` at the Caddy host. From a checkout on that host, build as your regular SSH user and run the installer as root.
 
 ```sh
 ./scripts/build-web.sh
@@ -41,7 +41,9 @@ cargo build --locked --release -p live-md-server
 sudo ./scripts/deploy-production.sh --owner owner@example.com
 ```
 
-The installer starts a dedicated systemd service on `127.0.0.1:4327` and adds two exact Caddy hostnames. It validates Caddy before reloading and checks the app before switching public traffic. It keeps release directories and configuration backups under `/opt/live-md`. On failure it restores the previous release and configuration. Documents, Git metadata, and identity state live in `/var/lib/live-md`, outside the release. Back up that directory before manual changes.
+The installer manages only `md.olsi.cc` in `/etc/caddy/md.olsi.cc.caddy`. On the first upgrade from the shared configuration, it removes the original trailing `md.olsi.cc` block from `/etc/caddy/live-md.caddy`, preserving the existing `olsi.cc` configuration and its import. If that block has been customized, the installer stops for manual separation.
+
+The installer starts a dedicated systemd service on `127.0.0.1:4327`. It validates Caddy before reloading and checks the app before switching public traffic. It keeps release directories and configuration backups under `/opt/live-md`. On failure it restores the previous release and configuration. Documents, Git metadata, and identity state live in `/var/lib/live-md`, outside the release. Back up that directory before manual changes.
 
 The initial configuration is in `/etc/live-md/production.env`. Configure an authenticated SMTP relay with a sendmail-compatible executable such as `msmtp`. Set `LIVE_MD_SENDMAIL` to its absolute path and `LIVE_MD_MAIL_FROM` to the relay's verified sender address. Make the relay configuration readable by the `live-md` service user and keep credentials outside the repository. Restart the service after changing its environment file.
 
