@@ -1,12 +1,13 @@
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { EditorView, keymap } from '@codemirror/view';
-import { Compartment, EditorState } from '@codemirror/state';
+import { Compartment, EditorState, Prec, type StateCommand } from '@codemirror/state';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { isDark } from './theme';
 import { search } from '@codemirror/search';
 import { basicSetup } from 'codemirror';
+import { continueOrderedList, indentOrderedItem, outdentOrderedItem } from './ordered-list';
 import { markdown } from '@codemirror/lang-markdown';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import DOMPurify from 'dompurify';
@@ -110,6 +111,10 @@ export class Session {
       state: EditorState.create({
         extensions: [
           EditorState.lineSeparator.of('\n'),
+          Prec.highest(keymap.of([
+            { key: 'Tab', run: indentOrderedItem, shift: outdentOrderedItem },
+            { key: 'Enter', run: continueOrderedList },
+          ])),
           keymap.of(yUndoManagerKeymap),
           basicSetup,
           search({ top: true }),
@@ -145,6 +150,11 @@ export class Session {
     });
     this.visual.addEventListener('keyup', () => this.readSelection());
     this.visual.addEventListener('keydown',e=>{
+      if (this.layout.mode === 'Edit' && e.key === 'Tab' && !e.isComposing &&
+          !e.ctrlKey && !e.altKey && !e.metaKey && this.readSelection() &&
+          this.visualListCommand(e.shiftKey ? outdentOrderedItem : indentOrderedItem)) {
+        e.preventDefault();
+      }
       if(this.layout.mode==='Edit'&&(e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){
         e.preventDefault();if(e.shiftKey)this.undo.redo();else this.undo.undo();
       }
@@ -241,7 +251,7 @@ export class Session {
       }
     }
   }
-  private makeBlock(block: Block, s: string, edit: boolean) {
+  private makeBlock(block: Block, s: string, edit: boolean, caret?: number) {
     const node = el('div', 'md-block');
     const from = rust.byte_to_raw_utf16(s, block.start),
       to = rust.byte_to_raw_utf16(s, block.end);
@@ -249,6 +259,16 @@ export class Session {
     node.dataset.to = String(to);
     const raw = s.slice(from, to);
     let markup = raw;
+    // Give an empty marker a caret position even when the renderer would
+    // otherwise fold it into the preceding paragraph.
+    let emptyItem: number | undefined;
+    if (edit && block.kind === 'list' && caret !== undefined && from <= caret && caret <= to) {
+      const line = this.cm.state.doc.lineAt(caret);
+      if (/^ *\d+[.)] *\r?$/.test(line.text) && caret === line.to - Number(line.text.endsWith('\r'))) {
+        emptyItem = caret;
+        markup = raw.slice(0, caret - from) + '\u200b' + raw.slice(caret - from);
+      }
+    }
     if (block.kind === 'heading') markup = raw.replace(/[ \t]+\{[^{}\n]*\}(?=\s*$)/, '');
     node.innerHTML = DOMPurify.sanitize(marked.parse(markup, { async: false }) as string);
     if (block.kind === 'html' && edit) {
@@ -263,6 +283,11 @@ export class Session {
     }));
     for (let t = walker.nextNode(); t; t = walker.nextNode()) {
       const text = t.textContent || '';
+      if (emptyItem !== undefined && text === '\u200b' && pos <= emptyItem) {
+        this.byText.set(t, { from: emptyItem, to: emptyItem });
+        pos = emptyItem;
+        continue;
+      }
       if (!text.trim()) continue;
       const candidate = spans.find(
         (span) => span.to > pos && s.slice(Math.max(pos, span.from), span.to).includes(text),
@@ -416,7 +441,7 @@ export class Session {
       }
       const page = el('article', 'paper');
       const target = this.richCaret ?? (active ? this.currentSelection().to : undefined);
-      const blocks = parsed.blocks.map((b) => this.makeBlock(b, s, edit));
+      const blocks = parsed.blocks.map((b) => this.makeBlock(b, s, edit, target));
       page.append(...blocks);
       if (
         edit &&
@@ -500,6 +525,18 @@ export class Session {
     const r = this.cm.state.selection.main;
     return { from: r.from, to: r.to };
   }
+  private visualListCommand(command: StateCommand) {
+    const { from, to } = this.currentSelection();
+    if (from !== to || this.cm.state.doc.length !== this.text.length) return false;
+    const state = this.cm.state.update({ selection: { anchor: from } }).state;
+    return command({
+      state,
+      dispatch: (tr) => {
+        this.cm.dispatch({ changes: tr.changes, selection: tr.newSelection });
+        this.setVisualCaret(tr.newSelection.main.head);
+      },
+    });
+  }
   private visualInput(e: InputEvent, owner: HTMLElement) {
     if (this.composing && e.isComposing) return;
     e.preventDefault();
@@ -520,6 +557,7 @@ export class Session {
       this.undo.redo();
       return;
     }
+    if (e.inputType === 'insertParagraph' && this.visualListCommand(continueOrderedList)) return;
     let insert = e.data ?? '';
     if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
       const eol = this.value.includes('\r\n') ? '\r\n' : '\n';
@@ -541,7 +579,10 @@ export class Session {
       this.text.delete(r.from, r.to - r.from);
       this.text.insert(r.from, insert);
     }, this);
-    this.richCaret = r.from + insert.length;
+    this.setVisualCaret(r.from + insert.length);
+  }
+  private setVisualCaret(position: number) {
+    this.richCaret = position;
     this.richActive = true;
     this.liveCaret = {
       a: Y.createRelativePositionFromTypeIndex(this.text, this.richCaret),
